@@ -14,15 +14,21 @@
 
 ---
 
-## Установка готового `.dmg` (macOS Apple Silicon)
+## Установка готового установщика (macOS и Windows)
 
+### macOS (Apple Silicon)
 1. Скачай `.dmg` из раздела **Releases**.
 2. Открой `.dmg` и перетащи **`Agents Home.app`** в папку **`Applications`**.
 3. Так как приложение пока без платной подписи Apple Developer ID, при первом запуске macOS может показать предупреждение Gatekeeper — сними карантин одной командой в терминале:
    ```bash
    xattr -cr "/Applications/Agents Home.app"
    ```
-4. Запусти **Agents Home** → создай новое хранилище `~/agent-home` (или выбери существующую папку) → зайди в **Core → Харнесы** и нажми **«Подключить все»**.
+4. Запусти **Agents Home** → создай новое хранилище `~/agents-home` (или выбери существующую папку) → зайди в **Core → Харнесы** и нажми **«Подключить все»**.
+
+### Windows (x64)
+1. Скачай `Agents Home_*_x64-setup.exe` (или `.msi`) из раздела **Releases** и запусти установщик.
+2. Если Windows SmartScreen покажет предупреждение для неподписанного приложения — нажми **«Подробнее» → «Выполнить в любом случае»**.
+3. Запусти **Agents Home** → выбери папку под свой Vault → зайди в **Core → Харнесы** и нажми **«Подключить все»** (на Windows симлинки работают автоматически, даже без прав администратора, через directory junction и hard link).
 
 ---
 
@@ -31,7 +37,7 @@
 Стек: **Tauri v2 + Rust + Vue 3 + Vite + TypeScript + TipTap v2**.
 
 ### Требования
-- macOS (Apple Silicon / Intel)
+- macOS (Apple Silicon / Intel) или Windows 10/11 (x64)
 - [Bun](https://bun.sh) (или Node.js 22+)
 - [Rust toolchain](https://rustup.rs) (`rustc` / `cargo`)
 

@@ -3,19 +3,65 @@ mod mockups_server;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::{symlink, PermissionsExt};
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::UNIX_EPOCH;
 
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x08000000;
+
 fn home_dir() -> PathBuf {
-    std::env::var("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from("/"))
+    #[cfg(windows)]
+    {
+        std::env::var("USERPROFILE")
+            .or_else(|_| std::env::var("HOME"))
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from("C:\\"))
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::var("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from("/"))
+    }
+}
+
+fn app_data_dir() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        home_dir().join("Library/Application Support/app.agents-home.desktop")
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::env::var("APPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| home_dir().join("AppData").join("Roaming"))
+            .join("app.agents-home.desktop")
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    {
+        home_dir().join(".config/app.agents-home.desktop")
+    }
 }
 
 fn app_config_path() -> PathBuf {
-    home_dir().join("Library/Application Support/app.agents-home.desktop/config.json")
+    app_data_dir().join("config.json")
+}
+
+fn clean_canon(p: &Path) -> PathBuf {
+    let c = fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    #[cfg(windows)]
+    {
+        let s = c.to_string_lossy();
+        if let Some(stripped) = s.strip_prefix(r"\\?\") {
+            return PathBuf::from(stripped);
+        }
+    }
+    c
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -53,7 +99,7 @@ fn active_vault_dir() -> Result<PathBuf, String> {
 
 fn expand_tilde(raw: &str) -> PathBuf {
     let trimmed = raw.trim();
-    if let Some(rest) = trimmed.strip_prefix("~/") {
+    if let Some(rest) = trimmed.strip_prefix("~/").or_else(|| trimmed.strip_prefix("~\\")) {
         home_dir().join(rest)
     } else if trimmed == "~" {
         home_dir()
@@ -418,18 +464,46 @@ except urllib.error.HTTPError as e:
 PY
 "#;
         if fs::write(&open_script, script_src).is_ok() {
+            #[cfg(unix)]
             let _ = fs::set_permissions(&open_script, fs::Permissions::from_mode(0o755));
         }
+    }
+    let open_ps1 = vault.join("scripts/open-in-core.ps1");
+    if !open_ps1.exists() {
+        let ps1_src = r#"param(
+  [Parameter(Mandatory=$true, Position=0)][string]$Target,
+  [switch]$Focus
+)
+$ErrorActionPreference = "Stop"
+$absPath = (Resolve-Path $Target).Path
+$runtimeFile = Join-Path $env:APPDATA "app.agents-home.desktop\runtime.json"
+$port = 4322
+if (Test-Path $runtimeFile) {
+  try { $port = (Get-Content $runtimeFile -Raw | ConvertFrom-Json).port } catch {}
+}
+$body = @{ path = $absPath; focus = [bool]$Focus } | ConvertTo-Json -Compress
+$resp = Invoke-RestMethod -Uri "http://127.0.0.1:$port/api/open" -Method Post -ContentType "application/json" -Body $body -TimeoutSec 3
+if (-not $resp.ok) {
+  Write-Error ($resp | ConvertTo-Json -Compress)
+  exit 1
+}
+Write-Output "Opened in Agents Home (port $port): $($resp.target)"
+"#;
+        let _ = fs::write(&open_ps1, ps1_src);
     }
     let agents_md = vault.join("AGENTS.md");
     if !agents_md.exists() {
         let vp = vault.to_string_lossy();
+        #[cfg(windows)]
+        let open_cmd = format!("powershell -ExecutionPolicy Bypass -File \"{vp}\\scripts\\open-in-core.ps1\" \"<путь-к-файлу-или-папке>\"");
+        #[cfg(not(windows))]
+        let open_cmd = format!("{vp}/scripts/open-in-core.sh \"<путь-к-файлу-или-папке>\"");
         let starter = format!(
             "# Артефакты\n\n\
 - Все пользовательские артефакты (прототипы, отчёты, разборы багов, интерактивные виджеты, визуализации) сохраняй в `{vp}/artifacts/<проект>/`, где `<проект>` — имя папки текущего рабочего проекта. Если сессия открыта вне проекта — клади в `{vp}/artifacts/general/`.\n\
 - **Формат — ВСЕГДА автономный HTML** (никогда `.md` и никогда `README.md` вместо HTML): один файл `YYYY-MM-DD_<короткий-slug>.html`, либо, если артефакт состоит из нескольких файлов (со скринами, ассетами или данными), папка `YYYY-MM-DD_<короткий-slug>/` с `index.html` внутри. Обязательно задавай понятный `<title>` в `<head>`.\n\
 - Если в текущем агенте нужен встроенный рендер в чате/боковой панели (как в Antigravity), служебную копию клади в папку сессии агента, но канонический HTML-файл всё равно сохраняй в `{vp}/artifacts/` и давай ссылку на него.\n\
-- **Автооткрытие в `Agents Home`:** после создания или обновления артефакта сразу тихо открой его в приложении командой `{vp}/scripts/open-in-core.sh \"<путь-к-файлу-или-папке>\"` (окно не перехватывает фокус).\n\
+- **Автооткрытие в `Agents Home`:** после создания или обновления артефакта сразу тихо открой его в приложении командой `{open_cmd}` (окно не перехватывает фокус).\n\
 - Существующие артефакты без явной просьбы не удаляй.\n\n\
 # Макеты (встроенный движок Agents Home)\n\n\
 - Когда пользователь пишет про **«макет» / «макеты» / «нарисуй макет» / «обнови макет» / «комы»** (и не упоминает явно Figma/Фигму) — речь **ВСЕГДА о локальных HTML-макетах из Agents Home Vault**, которые открываются во встроенном холсте `Agents Home`.\n\
@@ -441,7 +515,7 @@ PY
   - `frames/*.html` — отдельные автономные HTML-экраны.\n\
   - `comments.json` — массив комментариев пользователя на холсте (`status: \"open\" | \"resolved\"`, `text`, `replies`, `frameId`, `x`, `y`).\n\
 - **Работа с комментариями («комы»):** если пользователь пишет «комы» / «комменты в макете», прочитай `comments.json` нужного макета, отработай все `status: \"open\"`, внеси правки в `frames/*.html`, допиши ответ от `\"author\": \"Агент\"` в `replies` и переведи `status` в `\"resolved\"`.\n\
-- **Автооткрытие макета в `Agents Home`:** после создания нового макета или внесения правок по комментариям сразу тихо открой/обнови его в приложении командой `{vp}/scripts/open-in-core.sh \"<путь-к-папке-макета>\"`.\n\n\
+- **Автооткрытие макета в `Agents Home`:** после создания нового макета или внесения правок по комментариям сразу тихо открой/обнови его в приложении командой `{open_cmd}`.\n\n\
 # Память, скиллы и личный контекст (Agents Home Vault)\n\n\
 Каноническое хранилище (Vault) — `{vp}`:\n\
 - **Глобальная память** (общие факты, инфраструктура, привычки разработки): `{vp}/memory/*.md`.\n\
@@ -628,8 +702,12 @@ fn ensure_symlink(link_path: &Path, target: &Path) -> Result<(), String> {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     if let Ok(meta) = fs::symlink_metadata(link_path) {
-        if meta.file_type().is_symlink() {
-            fs::remove_file(link_path).map_err(|e| e.to_string())?;
+        if meta.file_type().is_symlink() || fs::read_link(link_path).is_ok() {
+            if link_path.is_dir() {
+                fs::remove_dir(link_path).or_else(|_| fs::remove_file(link_path)).map_err(|e| e.to_string())?;
+            } else {
+                fs::remove_file(link_path).map_err(|e| e.to_string())?;
+            }
         } else {
             let bak = PathBuf::from(format!("{}.bak", link_path.to_string_lossy()));
             if !bak.exists() {
@@ -639,7 +717,34 @@ fn ensure_symlink(link_path: &Path, target: &Path) -> Result<(), String> {
             }
         }
     }
-    symlink(target, link_path).map_err(|e| e.to_string())
+    #[cfg(unix)]
+    {
+        symlink(target, link_path).map_err(|e| e.to_string())
+    }
+    #[cfg(windows)]
+    {
+        if target.is_dir() {
+            if std::os::windows::fs::symlink_dir(target, link_path).is_ok() {
+                return Ok(());
+            }
+            let out = Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(link_path)
+                .arg(target)
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                .map_err(|e| e.to_string())?;
+            if out.status.success() {
+                Ok(())
+            } else {
+                Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+            }
+        } else {
+            std::os::windows::fs::symlink_file(target, link_path)
+                .or_else(|_| fs::hard_link(target, link_path))
+                .map_err(|e| e.to_string())
+        }
+    }
 }
 
 fn check_harnesses_internal(vault: &Path) -> Vec<HarnessStatus> {
@@ -736,7 +841,7 @@ fn scan_artifacts_in_dir(dir: &Path, vault: &Path, project: &str, out: &mut Vec<
         };
         let rel = target_file
             .strip_prefix(vault)
-            .map(|r| r.to_string_lossy().to_string())
+            .map(|r| r.to_string_lossy().replace('\\', "/"))
             .unwrap_or_else(|_| fname.clone());
         if !seen.insert(rel.clone()) {
             continue;
@@ -1008,7 +1113,7 @@ fn scan_project_tasks(vault: &Path, project_id: &str) -> Vec<TaskEntry> {
                 };
                 let arel = target_file
                     .strip_prefix(vault)
-                    .map(|x| x.to_string_lossy().to_string())
+                    .map(|x| x.to_string_lossy().replace('\\', "/"))
                     .unwrap_or_else(|_| aname.clone());
                 artifacts.push(ArtifactEntry {
                     id: arel.clone(),
@@ -1166,33 +1271,106 @@ fn get_vault_config() -> VaultInfo {
     }
 }
 
+fn native_pick_folder(prompt: &str) -> Result<Option<String>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let text = prompt.replace('"', "");
+        let script = format!("POSIX path of (choose folder with prompt \"{text}\")");
+        let out = Command::new("osascript")
+            .arg("-e")
+            .arg(&script)
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            return Ok(None);
+        }
+        let raw = String::from_utf8_lossy(&out.stdout).trim().trim_end_matches('/').to_string();
+        return Ok(if raw.is_empty() { None } else { Some(raw) });
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let text = prompt.replace('\'', "''");
+        let ps = format!(
+            "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description = '{text}'; if ($d.ShowDialog() -eq 'OK') {{ Write-Output $d.SelectedPath }}"
+        );
+        let out = Command::new("powershell")
+            .args(["-NoProfile", "-STA", "-Command", &ps])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            return Ok(None);
+        }
+        let raw = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        return Ok(if raw.is_empty() { None } else { Some(raw) });
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    {
+        let _ = prompt;
+        Err("Выбор папки через диалог поддерживается на macOS и Windows".to_string())
+    }
+}
+
+fn native_pick_file(prompt: &str, media_only: bool) -> Result<Option<String>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let text = prompt.replace('"', "");
+        let script = if media_only {
+            format!("POSIX path of (choose file of type {{\"public.image\", \"public.movie\"}} with prompt \"{text}\")")
+        } else {
+            format!("POSIX path of (choose file with prompt \"{text}\")")
+        };
+        let out = Command::new("osascript")
+            .arg("-e")
+            .arg(&script)
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            return Ok(None);
+        }
+        let raw = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        return Ok(if raw.is_empty() { None } else { Some(raw) });
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let text = prompt.replace('\'', "''");
+        let filter = if media_only {
+            "Media (*.png;*.jpg;*.jpeg;*.webp;*.gif;*.avif;*.mp4;*.webm;*.mov)|*.png;*.jpg;*.jpeg;*.webp;*.gif;*.avif;*.mp4;*.webm;*.mov|All (*.*)|*.*"
+        } else {
+            "All files (*.*)|*.*"
+        };
+        let ps = format!(
+            "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Title = '{text}'; $d.Filter = '{filter}'; if ($d.ShowDialog() -eq 'OK') {{ Write-Output $d.FileName }}"
+        );
+        let out = Command::new("powershell")
+            .args(["-NoProfile", "-STA", "-Command", &ps])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            return Ok(None);
+        }
+        let raw = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        return Ok(if raw.is_empty() { None } else { Some(raw) });
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    {
+        let _ = (prompt, media_only);
+        Err("Выбор файла через диалог поддерживается на macOS и Windows".to_string())
+    }
+}
+
 #[tauri::command]
 fn pick_vault_folder(prompt: Option<String>) -> Result<Option<String>, String> {
-    let text = prompt
-        .unwrap_or_else(|| "Выберите папку хранилища Agents Home".to_string())
-        .replace('"', "");
-    let script = format!("POSIX path of (choose folder with prompt \"{text}\")");
-    let out = Command::new("osascript")
-        .arg("-e")
-        .arg(&script)
-        .output()
-        .map_err(|e| e.to_string())?;
-    if !out.status.success() {
-        return Ok(None);
-    }
-    let raw = String::from_utf8_lossy(&out.stdout).trim().trim_end_matches('/').to_string();
-    if raw.is_empty() {
-        Ok(None)
-    } else {
-        Ok(Some(raw))
-    }
+    let text = prompt.unwrap_or_else(|| "Выберите папку хранилища Agents Home".to_string());
+    native_pick_folder(&text)
 }
 
 #[tauri::command]
 fn set_vault_path(path: String) -> Result<String, String> {
     let expanded = expand_tilde(&path);
     init_vault_structure(&expanded)?;
-    let canon = fs::canonicalize(&expanded).unwrap_or(expanded);
+    let canon = clean_canon(&expanded);
     let s = canon.to_string_lossy().to_string();
     save_app_config(&AppConfig {
         vault_path: Some(s.clone()),
@@ -1521,19 +1699,9 @@ fn set_project_cover(id: String, cover: String) -> Result<(), String> {
 #[tauri::command]
 fn pick_project_cover_image(id: String) -> Result<Option<String>, String> {
     let vault = active_vault_dir()?;
-    let script = "POSIX path of (choose file of type {\"public.image\", \"public.movie\"} with prompt \"Выберите картинку или видео (MP4/WebM/MOV) для задника проекта\")";
-    let out = Command::new("osascript")
-        .arg("-e")
-        .arg(script)
-        .output()
-        .map_err(|e| e.to_string())?;
-    if !out.status.success() {
+    let Some(chosen) = native_pick_file("Выберите картинку или видео (MP4/WebM/MOV) для задника проекта", true)? else {
         return Ok(None);
-    }
-    let chosen = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if chosen.is_empty() {
-        return Ok(None);
-    }
+    };
     let src = PathBuf::from(&chosen);
     let ext = src
         .extension()
@@ -1752,17 +1920,52 @@ fn delete_mcp_server(name: String) -> Result<(), String> {
 #[tauri::command]
 fn open_in_finder(path: String) -> Result<(), String> {
     let p = expand_tilde(&path);
-    if p.is_dir() {
-        Command::new("open").arg(p).spawn().map_err(|e| e.to_string())?;
-    } else {
-        Command::new("open").arg("-R").arg(p).spawn().map_err(|e| e.to_string())?;
+    #[cfg(target_os = "macos")]
+    {
+        if p.is_dir() {
+            Command::new("open").arg(p).spawn().map_err(|e| e.to_string())?;
+        } else {
+            Command::new("open").arg("-R").arg(p).spawn().map_err(|e| e.to_string())?;
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let clean = clean_canon(&p);
+        if clean.is_dir() {
+            Command::new("explorer").arg(&clean).spawn().map_err(|e| e.to_string())?;
+        } else {
+            Command::new("explorer")
+                .arg(format!("/select,{}", clean.to_string_lossy()))
+                .spawn()
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    {
+        let target = if p.is_dir() { p } else { p.parent().unwrap_or(&p).to_path_buf() };
+        Command::new("xdg-open").arg(target).spawn().map_err(|e| e.to_string())?;
     }
     Ok(())
 }
 
 #[tauri::command]
 fn open_external(target: String) -> Result<(), String> {
-    Command::new("open").arg(&target).spawn().map_err(|e| e.to_string())?;
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open").arg(&target).spawn().map_err(|e| e.to_string())?;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        Command::new("cmd")
+            .args(["/C", "start", "", &target])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    {
+        Command::new("xdg-open").arg(&target).spawn().map_err(|e| e.to_string())?;
+    }
     Ok(())
 }
 
@@ -1859,18 +2062,9 @@ fn set_task_archived(project_id: String, task_id: String, archived: bool) -> Res
 #[tauri::command]
 fn add_task_resource(project_id: String, task_id: String) -> Result<Option<String>, String> {
     let vault = active_vault_dir()?;
-    let out = Command::new("osascript")
-        .arg("-e")
-        .arg("POSIX path of (choose file with prompt \"Выберите файл ресурса для задачи\")")
-        .output()
-        .map_err(|e| e.to_string())?;
-    if !out.status.success() {
+    let Some(src_str) = native_pick_file("Выберите файл ресурса для задачи", false)? else {
         return Ok(None);
-    }
-    let src_str = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if src_str.is_empty() {
-        return Ok(None);
-    }
+    };
     let src = PathBuf::from(&src_str);
     let fname = src
         .file_name()

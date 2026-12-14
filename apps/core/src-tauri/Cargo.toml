@@ -1,6 +1,6 @@
 [package]
 name = "agent-home-core"
-version = "0.1.0"
+version = "0.1.1"
 description = "Agents Home — локальный Vault и центр управления для ИИ-агентов"
 authors = ["Agents Home Contributors"]
 edition = "2021"

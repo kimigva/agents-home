@@ -27,9 +27,28 @@ pub fn set_app_handle(handle: tauri::AppHandle) {
     }
 }
 
+fn app_data_dir() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+        PathBuf::from(home).join("Library/Application Support/app.agents-home.desktop")
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let base = std::env::var("APPDATA")
+            .or_else(|_| std::env::var("USERPROFILE").map(|u| format!("{u}\\AppData\\Roaming")))
+            .unwrap_or_else(|_| ".".to_string());
+        PathBuf::from(base).join("app.agents-home.desktop")
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    {
+        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+        PathBuf::from(home).join(".config/app.agents-home.desktop")
+    }
+}
+
 fn write_runtime_info(port: u16, vault: &Path) {
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    let dir = PathBuf::from(home).join("Library/Application Support/app.agents-home.desktop");
+    let dir = app_data_dir();
     let _ = fs::create_dir_all(&dir);
     let info = json!({
         "port": port,
@@ -100,8 +119,10 @@ fn resolve_open_target(vault: &Path, body: &Value) -> Result<Value, String> {
         return Err("Не передан path или id".to_string());
     }
 
-    let expanded = if let Some(rest) = raw_path.strip_prefix("~/") {
-        let home = std::env::var("HOME").unwrap_or_default();
+    let expanded = if let Some(rest) = raw_path.strip_prefix("~/").or_else(|| raw_path.strip_prefix("~\\")) {
+        let home = std::env::var("HOME")
+            .or_else(|_| std::env::var("USERPROFILE"))
+            .unwrap_or_default();
         PathBuf::from(home).join(rest)
     } else {
         PathBuf::from(raw_path)
@@ -147,7 +168,7 @@ fn resolve_open_target(vault: &Path, body: &Value) -> Result<Value, String> {
             }));
         }
         let readme = canon.join("README.md");
-        if readme.is_file() && canon.to_string_lossy().contains("/artifacts/") {
+        if readme.is_file() && canon.to_string_lossy().replace('\\', "/").contains("/artifacts/") {
             return Ok(json!({
                 "kind": "artifact",
                 "path": readme.to_string_lossy(),
@@ -159,7 +180,7 @@ fn resolve_open_target(vault: &Path, body: &Value) -> Result<Value, String> {
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_lowercase();
-    if ext == "html" || (canon.is_file() && canon.to_string_lossy().contains("/artifacts/")) {
+    if ext == "html" || (canon.is_file() && canon.to_string_lossy().replace('\\', "/").contains("/artifacts/")) {
         return Ok(json!({
             "kind": "artifact",
             "path": canon.to_string_lossy(),
