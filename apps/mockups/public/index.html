@@ -1,0 +1,2106 @@
+<!doctype html>
+<html lang="ru" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Mockups — Canvas</title>
+  <style>
+    :root {
+      --font: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+      --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+      --accent: #3b82f6;
+      --accent-hover: #2563eb;
+      --comment: #8b5cf6;
+      --comment-resolved: #10b981;
+    }
+
+    html[data-theme="dark"] {
+      --canvas-bg: #1e1e1e;
+      --canvas-dot: rgba(255, 255, 255, 0.055);
+      --bar-bg: #2c2c2c;
+      --bar-border: #3c3c3c;
+      --panel-bg: #252525;
+      --surface: #333333;
+      --surface-hover: #3d3d3d;
+      --text: #f3f4f6;
+      --text-secondary: #a1a1aa;
+      --text-muted: #71717a;
+      --frame-label: #a1a1aa;
+      --frame-border: rgba(255, 255, 255, 0.1);
+      --frame-shadow: 0 24px 60px rgba(0, 0, 0, 0.48);
+      --input-bg: #1b1b1b;
+    }
+
+    html[data-theme="light"] {
+      --canvas-bg: #eef0f3;
+      --canvas-dot: rgba(15, 23, 42, 0.075);
+      --bar-bg: #ffffff;
+      --bar-border: #e5e7eb;
+      --panel-bg: #ffffff;
+      --surface: #f3f4f6;
+      --surface-hover: #e5e7eb;
+      --text: #111827;
+      --text-secondary: #4b5563;
+      --text-muted: #6b7280;
+      --frame-label: #64748b;
+      --frame-border: rgba(15, 23, 42, 0.1);
+      --frame-shadow: 0 18px 46px rgba(15, 23, 42, 0.12);
+      --input-bg: #f9fafb;
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      font-family: var(--font);
+      background: var(--canvas-bg);
+      color: var(--text);
+      user-select: none;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* ==================== TOP BAR (MINIMAL FIGMA STYLE) ==================== */
+    .topbar {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 46px;
+      background: var(--bar-bg);
+      border-bottom: 1px solid var(--bar-border);
+      display: grid;
+      grid-template-columns: 1fr auto 1fr;
+      align-items: center;
+      padding: 0 12px;
+      z-index: 100;
+      gap: 12px;
+    }
+
+    .bar-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+    .bar-center {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      background: var(--surface);
+      padding: 3px;
+      border-radius: 9px;
+    }
+    .bar-right {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 6px;
+    }
+
+    .project-select {
+      appearance: none;
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid transparent;
+      border-radius: 7px;
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 600;
+      padding: 5px 10px;
+      cursor: pointer;
+      outline: none;
+    }
+    .project-select:hover { background: var(--surface-hover); }
+
+    .divider {
+      width: 1px;
+      height: 18px;
+      background: var(--bar-border);
+      flex-shrink: 0;
+    }
+
+    .current-page-label {
+      font-size: 12.5px;
+      color: var(--text-secondary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* ==================== LEFT SIDEBAR (PAGES & FRAMES) ==================== */
+    .left-sidebar {
+      position: fixed;
+      top: 46px;
+      left: 0;
+      bottom: 0;
+      width: 220px;
+      background: var(--panel-bg);
+      border-right: 1px solid var(--bar-border);
+      z-index: 95;
+      display: flex;
+      flex-direction: column;
+      transition: transform 0.16s ease;
+    }
+    .left-sidebar.collapsed {
+      transform: translateX(-100%);
+    }
+    .sidebar-section {
+      padding: 12px 10px 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .sidebar-section + .sidebar-section {
+      border-top: 1px solid var(--bar-border);
+      flex: 1;
+      overflow-y: auto;
+    }
+    .sidebar-section-title {
+      font-size: 10.5px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--text-muted);
+      padding: 0 8px 6px;
+    }
+    .pages-bar {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      max-height: 44vh;
+      overflow-y: auto;
+    }
+    .page-tab {
+      border: 0;
+      background: transparent;
+      color: var(--text-secondary);
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 500;
+      padding: 6px 9px;
+      border-radius: 7px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      width: 100%;
+      text-align: left;
+      transition: background 0.12s, color 0.12s;
+    }
+    .page-tab:hover { background: var(--surface); color: var(--text); }
+    .page-tab.active {
+      background: var(--surface-hover);
+      color: var(--text);
+      font-weight: 600;
+    }
+    .page-tab-name {
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .page-tab-right {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+    .page-rename-btn {
+      border: 0;
+      background: transparent;
+      color: var(--text-muted);
+      font-size: 11px;
+      width: 18px;
+      height: 18px;
+      border-radius: 4px;
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+      opacity: 0;
+      transition: opacity 0.12s, background 0.12s, color 0.12s;
+    }
+    .page-tab:hover .page-rename-btn,
+    .page-tab:focus-within .page-rename-btn { opacity: 1; }
+    .page-rename-btn:hover { background: var(--border); color: var(--text); }
+    .page-rename-input {
+      flex: 1;
+      min-width: 0;
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--accent);
+      border-radius: 5px;
+      padding: 2px 6px;
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 500;
+      outline: none;
+    }
+    .page-badge {
+      background: var(--comment);
+      color: #fff;
+      font-size: 10px;
+      font-weight: 700;
+      min-width: 16px;
+      height: 16px;
+      padding: 0 4px;
+      border-radius: 999px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .frames-list {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .frame-nav-item {
+      border: 0;
+      background: transparent;
+      color: var(--text-secondary);
+      font-family: inherit;
+      font-size: 12px;
+      padding: 6px 9px;
+      border-radius: 7px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      width: 100%;
+      text-align: left;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .frame-nav-item:hover { background: var(--surface); color: var(--text); }
+    .frame-icon {
+      font-family: var(--mono);
+      font-size: 11px;
+      opacity: 0.6;
+      flex-shrink: 0;
+    }
+
+    .tool-btn {
+      border: 0;
+      background: transparent;
+      color: var(--text-secondary);
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 500;
+      padding: 5px 10px;
+      border-radius: 6px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: background 0.12s, color 0.12s;
+    }
+    .tool-btn:hover { color: var(--text); }
+    .tool-btn.active {
+      background: var(--accent);
+      color: #ffffff;
+    }
+    .tool-btn.active.comment-tool {
+      background: var(--comment);
+      color: #ffffff;
+    }
+    .tool-kbd {
+      font-family: var(--mono);
+      font-size: 10px;
+      opacity: 0.7;
+    }
+
+    .icon-btn {
+      border: 0;
+      background: transparent;
+      color: var(--text-secondary);
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 500;
+      height: 30px;
+      padding: 0 9px;
+      border-radius: 7px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      transition: background 0.12s, color 0.12s;
+    }
+    .icon-btn:hover { background: var(--surface); color: var(--text); }
+    .icon-btn.active { background: var(--surface-hover); color: var(--text); }
+    .zoom-pill {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      min-width: 48px;
+      justify-content: center;
+    }
+
+    /* ==================== INFINITE CANVAS ==================== */
+    .viewport {
+      position: fixed;
+      top: 46px;
+      left: 220px;
+      right: 0;
+      bottom: 0;
+      overflow: hidden;
+      background-color: var(--canvas-bg);
+      background-image: radial-gradient(var(--canvas-dot) 1.25px, transparent 1.25px);
+      background-size: 24px 24px;
+      transition: left 0.16s ease;
+    }
+    .viewport.sidebar-collapsed { left: 0; }
+    .viewport.tool-hand, .viewport.space-pan { cursor: grab; }
+    .viewport.dragging { cursor: grabbing !important; }
+    .viewport.tool-comment { cursor: crosshair; }
+
+    .world {
+      position: absolute;
+      top: 0;
+      left: 0;
+      transform-origin: 0 0;
+      will-change: transform;
+    }
+
+    /* Artboard / Frame */
+    .canvas-section {
+      position: absolute;
+      border-radius: 18px;
+      border: 1.5px solid rgba(148, 163, 184, 0.22);
+      background: rgba(148, 163, 184, 0.05);
+      pointer-events: none;
+    }
+    html[data-theme="light"] .canvas-section {
+      border-color: rgba(15, 23, 42, 0.14);
+      background: rgba(15, 23, 42, 0.03);
+    }
+    .canvas-section-label {
+      position: absolute;
+      top: -32px;
+      left: 0;
+      font-size: 13px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+      padding: 4px 10px;
+      border-radius: 7px;
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--bar-border);
+      white-space: nowrap;
+    }
+
+    .artboard {
+      position: absolute;
+    }
+    .artboard-header {
+      position: absolute;
+      top: -28px;
+      left: 0;
+      right: 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      color: var(--frame-label);
+      pointer-events: auto;
+    }
+    .artboard-title {
+      font-weight: 600;
+      letter-spacing: -0.01em;
+    }
+    .artboard-dims {
+      font-family: var(--mono);
+      font-size: 11px;
+      opacity: 0.7;
+    }
+    .artboard-body {
+      position: relative;
+      border-radius: 10px;
+      overflow: hidden;
+      border: 1px solid var(--frame-border);
+      box-shadow: var(--frame-shadow);
+      background: #ffffff;
+    }
+    .artboard-body iframe {
+      display: block;
+      width: 100%;
+      height: 100%;
+      border: 0;
+      background: #ffffff;
+    }
+    /* Transparent shield over iframes when panning or commenting */
+    .frame-shield {
+      position: absolute;
+      inset: 0;
+      z-index: 10;
+      display: none;
+    }
+    .viewport.tool-hand .frame-shield,
+    .viewport.space-pan .frame-shield,
+    .viewport.tool-comment .frame-shield,
+    .viewport.dragging .frame-shield {
+      display: block;
+    }
+
+    /* Pins on canvas / frames */
+    .pin {
+      position: absolute;
+      z-index: 30;
+      min-width: 28px;
+      width: auto;
+      height: 28px;
+      padding: 0 7px;
+      border-radius: 14px 14px 14px 4px;
+      background: var(--comment);
+      color: #ffffff;
+      font-size: 11.5px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      line-height: 1;
+      white-space: nowrap;
+      border: 2px solid #ffffff;
+      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+      display: inline-grid;
+      place-items: center;
+      cursor: pointer;
+      transform: translate(-50%, -100%);
+      transition: transform 0.14s, background 0.14s;
+      pointer-events: auto;
+    }
+    .pin:hover, .pin.focused {
+      transform: translate(-50%, -100%) scale(1.18);
+      z-index: 40;
+    }
+    .pin.resolved {
+      background: var(--comment-resolved);
+      opacity: 0.82;
+    }
+
+    /* ==================== FLOATING COMPOSER ==================== */
+    .composer {
+      position: fixed;
+      z-index: 200;
+      width: 310px;
+      background: var(--panel-bg);
+      border: 1px solid var(--bar-border);
+      border-radius: 12px;
+      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.35);
+      padding: 12px;
+      display: none;
+    }
+    .composer.open { display: block; }
+    .composer-meta {
+      font-size: 11px;
+      color: var(--text-secondary);
+      margin-bottom: 8px;
+      display: flex;
+      justify-content: space-between;
+    }
+    .composer textarea {
+      width: 100%;
+      min-height: 76px;
+      background: var(--input-bg);
+      color: var(--text);
+      border: 1px solid var(--bar-border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-family: inherit;
+      font-size: 13px;
+      resize: vertical;
+      outline: none;
+      user-select: text;
+    }
+    .composer textarea:focus { border-color: var(--comment); }
+    .composer-actions {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-top: 9px;
+    }
+    .btn-mini {
+      border: 1px solid var(--bar-border);
+      background: var(--surface);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 500;
+      padding: 5px 10px;
+      border-radius: 7px;
+      cursor: pointer;
+    }
+    .btn-mini:hover { background: var(--surface-hover); }
+    .btn-mini-primary {
+      background: var(--comment);
+      border-color: var(--comment);
+      color: #ffffff;
+    }
+    .btn-mini-primary:hover { background: #7c3aed; }
+    .btn-mini-danger {
+      border-color: rgba(239, 68, 68, 0.35);
+      background: rgba(239, 68, 68, 0.12);
+      color: #ef4444;
+    }
+    .btn-mini-danger:hover {
+      background: #ef4444;
+      border-color: #ef4444;
+      color: #ffffff;
+    }
+
+    /* ==================== CONFIRM MODAL ==================== */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 350;
+      background: rgba(0, 0, 0, 0.55);
+      backdrop-filter: blur(2px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal-card {
+      width: 360px;
+      max-width: 100%;
+      background: var(--panel-bg);
+      border: 1px solid var(--bar-border);
+      border-radius: 14px;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.45);
+      padding: 18px;
+      user-select: text;
+    }
+    .modal-card h4 {
+      margin: 0 0 8px;
+      font-size: 14.5px;
+      font-weight: 600;
+    }
+    .modal-card p {
+      margin: 0 0 16px;
+      font-size: 12.5px;
+      line-height: 1.5;
+      color: var(--text-secondary);
+    }
+    .modal-actions {
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
+    }
+
+    /* ==================== FIGMA THREAD POPOVER ==================== */
+    .thread-popover {
+      position: fixed;
+      z-index: 210;
+      width: 340px;
+      max-height: 460px;
+      background: var(--panel-bg);
+      border: 1px solid var(--bar-border);
+      border-radius: 14px;
+      box-shadow: 0 20px 54px rgba(0, 0, 0, 0.42);
+      display: none;
+      flex-direction: column;
+      overflow: hidden;
+      user-select: text;
+    }
+    .thread-popover.open { display: flex; }
+    .thread-pop-head {
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--bar-border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      user-select: none;
+    }
+    .thread-pop-title {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .thread-pop-title span.loc {
+      color: var(--text-secondary);
+      font-weight: 500;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .thread-pop-actions {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      flex-shrink: 0;
+    }
+    .thread-messages {
+      flex: 1;
+      overflow-y: auto;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .thread-msg {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .thread-msg-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--text-muted);
+      gap: 6px;
+    }
+    .thread-msg-right {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .msg-act-btn {
+      border: 0;
+      background: transparent;
+      color: var(--text-muted);
+      font-size: 11px;
+      padding: 1px 4px;
+      border-radius: 4px;
+      cursor: pointer;
+      opacity: 0;
+      transition: opacity 0.12s, background 0.12s, color 0.12s;
+    }
+    .thread-msg:hover .msg-act-btn,
+    .msg-act-btn:focus { opacity: 1; }
+    .msg-act-btn:hover { background: var(--surface-hover); color: var(--text); }
+    .msg-edit-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .msg-edit-wrap textarea {
+      width: 100%;
+      min-height: 54px;
+      background: var(--input-bg);
+      color: var(--text);
+      border: 1px solid var(--comment);
+      border-radius: 8px;
+      padding: 7px 9px;
+      font-family: inherit;
+      font-size: 12.5px;
+      resize: vertical;
+      outline: none;
+    }
+    .msg-edit-actions {
+      display: flex;
+      justify-content: flex-end;
+      gap: 6px;
+    }
+    .thread-msg-author {
+      font-weight: 600;
+      color: var(--text);
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .author-tag {
+      font-size: 10px;
+      font-weight: 600;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: rgba(16, 185, 129, 0.16);
+      color: #34d399;
+    }
+    html[data-theme="light"] .author-tag {
+      background: #ecfdf5;
+      color: #059669;
+    }
+    .thread-msg-body {
+      font-size: 12.5px;
+      line-height: 1.48;
+      color: var(--text);
+      background: var(--surface);
+      padding: 8px 10px;
+      border-radius: 9px;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .thread-msg.is-agent .thread-msg-body {
+      border-left: 2px solid var(--comment-resolved);
+    }
+    .thread-reply-box {
+      padding: 10px 12px;
+      border-top: 1px solid var(--bar-border);
+      background: var(--panel-bg);
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .thread-reply-box textarea {
+      width: 100%;
+      min-height: 54px;
+      max-height: 130px;
+      background: var(--input-bg);
+      color: var(--text);
+      border: 1px solid var(--bar-border);
+      border-radius: 8px;
+      padding: 7px 9px;
+      font-family: inherit;
+      font-size: 12.5px;
+      resize: vertical;
+      outline: none;
+    }
+    .thread-reply-box textarea:focus { border-color: var(--comment); }
+    .thread-reply-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+
+    /* ==================== COMMENTS DRAWER ==================== */
+    .drawer {
+      position: fixed;
+      top: 46px;
+      right: 0;
+      bottom: 0;
+      width: 340px;
+      background: var(--panel-bg);
+      border-left: 1px solid var(--bar-border);
+      z-index: 120;
+      display: flex;
+      flex-direction: column;
+      transform: translateX(100%);
+      transition: transform 0.18s ease;
+    }
+    .drawer.open { transform: translateX(0); }
+    .drawer-head {
+      padding: 12px 14px;
+      border-bottom: 1px solid var(--bar-border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .drawer-head h3 { margin: 0; font-size: 13px; font-weight: 600; }
+    .drawer-filters {
+      display: flex;
+      gap: 4px;
+      padding: 8px 12px;
+      border-bottom: 1px solid var(--bar-border);
+    }
+    .filter-btn {
+      border: 0;
+      background: transparent;
+      color: var(--text-secondary);
+      font-family: inherit;
+      font-size: 11.5px;
+      font-weight: 500;
+      padding: 4px 8px;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+    .filter-btn.active {
+      background: var(--surface-hover);
+      color: var(--text);
+      font-weight: 600;
+    }
+    .drawer-list {
+      flex: 1;
+      overflow-y: auto;
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      user-select: text;
+    }
+    .comment-card {
+      background: var(--surface);
+      border: 1px solid transparent;
+      border-radius: 10px;
+      padding: 10px 11px;
+      cursor: pointer;
+      transition: border-color 0.12s;
+    }
+    .comment-card:hover { border-color: var(--bar-border); }
+    .comment-card.focused { border-color: var(--comment); }
+    .comment-card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--text-secondary);
+      margin-bottom: 5px;
+    }
+    .comment-pin-dot {
+      display: inline-grid;
+      place-items: center;
+      min-width: 18px;
+      height: 18px;
+      padding: 0 5px;
+      border-radius: 999px;
+      background: var(--comment);
+      color: #fff;
+      font-size: 10px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      line-height: 1;
+      white-space: nowrap;
+      margin-right: 5px;
+    }
+    .comment-pin-dot.resolved { background: var(--comment-resolved); }
+    .comment-loc {
+      font-family: var(--mono);
+      font-size: 10.5px;
+      color: var(--text-muted);
+      margin-bottom: 5px;
+    }
+    .comment-text {
+      font-size: 12.5px;
+      line-height: 1.45;
+      margin: 0 0 8px;
+      color: var(--text);
+      white-space: pre-wrap;
+    }
+    .comment-reply {
+      font-size: 11.5px;
+      line-height: 1.4;
+      padding: 7px 9px;
+      border-radius: 7px;
+      background: var(--input-bg);
+      border-left: 2px solid var(--comment-resolved);
+      color: var(--text-secondary);
+      margin-bottom: 8px;
+    }
+    .comment-actions {
+      display: flex;
+      justify-content: flex-end;
+      gap: 6px;
+    }
+    .drawer-foot {
+      padding: 10px 12px;
+      border-top: 1px solid var(--bar-border);
+      font-size: 11px;
+      color: var(--text-muted);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    /* Bottom subtle hint */
+    .canvas-hint {
+      position: fixed;
+      left: 234px;
+      bottom: 12px;
+      z-index: 80;
+      font-size: 11px;
+      color: var(--text-muted);
+      background: var(--bar-bg);
+      border: 1px solid var(--bar-border);
+      padding: 5px 10px;
+      border-radius: 8px;
+      opacity: 0.85;
+      pointer-events: none;
+      transition: left 0.16s ease;
+    }
+    .canvas-hint.sidebar-collapsed { left: 14px; }
+
+    .toast {
+      position: fixed;
+      left: 50%;
+      bottom: 18px;
+      transform: translateX(-50%);
+      background: #111827;
+      color: #fff;
+      padding: 7px 14px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 500;
+      z-index: 300;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.18s;
+    }
+    .toast.show { opacity: 1; }
+  </style>
+</head>
+<body>
+  <!-- TOP BAR -->
+  <header class="topbar">
+    <div class="bar-left">
+      <button class="icon-btn active" id="leftSidebarToggleBtn" title="Показать/скрыть панель холстов (\)">☰</button>
+      <select class="project-select" id="projectSelect" title="Проект макетов"></select>
+      <div class="divider"></div>
+      <span class="current-page-label" id="currentPageLabel"></span>
+    </div>
+
+    <div class="bar-center">
+      <button class="tool-btn active" data-tool="select" title="Взаимодействовать с макетом (V)">
+        <span>↖</span><span>Курсор</span><span class="tool-kbd">V</span>
+      </button>
+      <button class="tool-btn" data-tool="hand" title="Двигать холст (H или Space)">
+        <span>✋</span><span>Рука</span><span class="tool-kbd">H</span>
+      </button>
+      <button class="tool-btn comment-tool" data-tool="comment" title="Оставить коммент (C)">
+        <span>💬</span><span>Коммент</span><span class="tool-kbd">C</span>
+      </button>
+    </div>
+
+    <div class="bar-right">
+      <button class="icon-btn" id="reloadFramesBtn" title="Обновить фреймы (R)">↻</button>
+      <button class="icon-btn" id="zoomOutBtn" title="Уменьшить">−</button>
+      <button class="icon-btn zoom-pill" id="zoomResetBtn" title="Сбросить масштаб 100% (Shift+0)">100%</button>
+      <button class="icon-btn" id="zoomInBtn" title="Увеличить">+</button>
+      <button class="icon-btn" id="fitBtn" title="Вписать всё в экран (Shift+1)">Fit</button>
+      <div class="divider"></div>
+      <button class="icon-btn" id="drawerToggleBtn" title="Панель комментариев">
+        <span>💬</span><span id="openCommentsBadge">0</span>
+      </button>
+      <button class="icon-btn" id="themeToggleBtn" title="Переключить тему">☾</button>
+    </div>
+  </header>
+
+  <!-- LEFT SIDEBAR (CANVASES & FRAMES) -->
+  <aside class="left-sidebar" id="leftSidebar">
+    <div class="sidebar-section">
+      <div class="sidebar-section-title">Холсты</div>
+      <div class="pages-bar" id="pagesBar"></div>
+    </div>
+    <div class="sidebar-section">
+      <div class="sidebar-section-title">Экраны на холсте</div>
+      <div class="frames-list" id="framesList"></div>
+    </div>
+  </aside>
+
+  <!-- INFINITE CANVAS -->
+  <main class="viewport" id="viewport">
+    <div class="world" id="world"></div>
+  </main>
+
+  <div class="canvas-hint">
+    Трекпад / колесо: pan · Pinch / Ctrl+колесо: zoom · Space+drag: рука · C: коммент · Shift+1: fit
+  </div>
+
+  <!-- COMMENT COMPOSER -->
+  <div class="composer" id="composer">
+    <div class="composer-meta">
+      <span id="composerTargetLabel">Фрейм</span>
+      <span>Cmd+Enter</span>
+    </div>
+    <textarea id="composerInput" placeholder="Напиши правку или мысль по этому месту…"></textarea>
+    <div class="composer-actions">
+      <button class="btn-mini" id="composerCancel">Отмена</button>
+      <button class="btn-mini btn-mini-primary" id="composerSave">Отправить</button>
+    </div>
+  </div>
+
+  <!-- FIGMA THREAD POPOVER -->
+  <div class="thread-popover" id="threadPopover">
+    <div class="thread-pop-head">
+      <div class="thread-pop-title">
+        <span class="comment-pin-dot" id="threadPopPinNum">1</span>
+        <span class="loc" id="threadPopLoc">Фрейм</span>
+      </div>
+      <div class="thread-pop-actions">
+        <button class="icon-btn" id="threadPopResolveBtn" title="Решено / Переоткрыть">✓</button>
+        <button class="icon-btn" id="threadPopDeleteBtn" title="Удалить тред">🗑</button>
+        <button class="icon-btn" id="threadPopCloseBtn" title="Закрыть (Esc)">✕</button>
+      </div>
+    </div>
+    <div class="thread-messages" id="threadMessages"></div>
+    <div class="thread-reply-box">
+      <textarea id="threadReplyInput" placeholder="Ответить в тред…"></textarea>
+      <div class="thread-reply-foot">
+        <span>Cmd+Enter</span>
+        <button class="btn-mini btn-mini-primary" id="threadReplySendBtn">Ответить</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- COMMENTS DRAWER -->
+  <aside class="drawer" id="drawer">
+    <div class="drawer-head">
+      <h3>Комментарии</h3>
+      <button class="icon-btn" id="drawerCloseBtn">✕</button>
+    </div>
+    <div class="drawer-filters">
+      <button class="filter-btn active" data-filter="all">Все</button>
+      <button class="filter-btn" data-filter="open">Открытые</button>
+      <button class="filter-btn" data-filter="resolved">Решённые</button>
+    </div>
+    <div class="drawer-list" id="drawerList"></div>
+    <div class="drawer-foot">
+      <span id="drawerCountLabel">0 шт.</span>
+      <button class="btn-mini btn-mini-danger" id="deleteAllCommentsBtn" style="display:none">Удалить все</button>
+    </div>
+  </aside>
+
+  <!-- CONFIRM DELETE ALL MODAL -->
+  <div class="modal-backdrop" id="confirmModal">
+    <div class="modal-card">
+      <h4>Удалить все комментарии?</h4>
+      <p id="confirmModalText">Все комментарии и треды этого проекта будут удалены из comments.json. Это действие нельзя отменить.</p>
+      <div class="modal-actions">
+        <button class="btn-mini" id="confirmCancelBtn">Отмена</button>
+        <button class="btn-mini btn-mini-danger" id="confirmDeleteBtn">Удалить все</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const state = {
+      projects: [],
+      project: null,
+      pageId: null,
+      comments: [],
+      tool: 'select', // select | hand | comment
+      filter: 'all',  // all | open | resolved
+      focusedCommentId: null,
+      spaceDown: false,
+      dragging: false,
+      dragStart: { x: 0, y: 0, camX: 0, camY: 0 },
+      cam: { x: 80, y: 80, scale: 0.65 },
+      pendingComment: null,
+      frameCacheBust: Date.now(),
+    };
+
+    const viewport = document.getElementById('viewport');
+    const world = document.getElementById('world');
+    const projectSelect = document.getElementById('projectSelect');
+    const pagesBar = document.getElementById('pagesBar');
+    const zoomResetBtn = document.getElementById('zoomResetBtn');
+    const drawer = document.getElementById('drawer');
+    const drawerList = document.getElementById('drawerList');
+    const composer = document.getElementById('composer');
+    const composerInput = document.getElementById('composerInput');
+    const composerTargetLabel = document.getElementById('composerTargetLabel');
+
+    // ---------- Theme ----------
+    function applyTheme(theme) {
+      document.documentElement.setAttribute('data-theme', theme);
+      localStorage.setItem('mockups_theme', theme);
+      document.getElementById('themeToggleBtn').textContent = theme === 'dark' ? '☀' : '☾';
+    }
+    applyTheme(localStorage.getItem('mockups_theme') || 'dark');
+    document.getElementById('themeToggleBtn').addEventListener('click', () => {
+      const cur = document.documentElement.getAttribute('data-theme');
+      applyTheme(cur === 'dark' ? 'light' : 'dark');
+    });
+
+    // ---------- Toast ----------
+    let toastTimer;
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.remove('show'), 2200);
+    }
+
+    // ---------- Camera ----------
+    function applyCamera() {
+      world.style.transform = `translate3d(${state.cam.x}px, ${state.cam.y}px, 0) scale(${state.cam.scale})`;
+      zoomResetBtn.textContent = `${Math.round(state.cam.scale * 100)}%`;
+      const dotSize = Math.max(12, Math.min(48, 24 * state.cam.scale));
+      viewport.style.backgroundSize = `${dotSize}px ${dotSize}px`;
+      viewport.style.backgroundPosition = `${state.cam.x % dotSize}px ${state.cam.y % dotSize}px`;
+      positionThreadPopover();
+    }
+
+    function zoomAt(clientX, clientY, factor) {
+      const rect = viewport.getBoundingClientRect();
+      const mx = clientX - rect.left;
+      const my = clientY - rect.top;
+      const nextScale = Math.max(0.15, Math.min(2.5, state.cam.scale * factor));
+      const ratio = nextScale / state.cam.scale;
+      state.cam.x = mx - (mx - state.cam.x) * ratio;
+      state.cam.y = my - (my - state.cam.y) * ratio;
+      state.cam.scale = nextScale;
+      applyCamera();
+    }
+
+    function getCurrentPage() {
+      if (!state.project) return null;
+      return (state.project.pages || []).find((p) => p.id === state.pageId) || state.project.pages[0] || null;
+    }
+
+    function fitToScreen() {
+      const page = getCurrentPage();
+      if (!page || !page.frames || page.frames.length === 0) {
+        state.cam = { x: 80, y: 80, scale: 0.75 };
+        applyCamera();
+        return;
+      }
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      for (const f of page.frames) {
+        const fh = f._renderedHeight || f.height;
+        minX = Math.min(minX, f.x);
+        minY = Math.min(minY, f.y - 32);
+        maxX = Math.max(maxX, f.x + f.width);
+        maxY = Math.max(maxY, f.y + fh);
+      }
+      const pad = 70;
+      const vw = viewport.clientWidth - (drawer.classList.contains('open') ? 340 : 0);
+      const vh = viewport.clientHeight;
+      const contentW = Math.max(200, maxX - minX);
+      const contentH = Math.max(200, maxY - minY);
+      const scale = Math.min(1, Math.min((vw - pad * 2) / contentW, (vh - pad * 2) / contentH));
+      state.cam.scale = Math.max(0.2, scale);
+      state.cam.x = (vw - contentW * state.cam.scale) / 2 - minX * state.cam.scale;
+      state.cam.y = (vh - contentH * state.cam.scale) / 2 - minY * state.cam.scale;
+      applyCamera();
+    }
+
+    function centerOnWorldPoint(wx, wy, targetScale = Math.max(state.cam.scale, 0.85)) {
+      const vw = viewport.clientWidth - (drawer.classList.contains('open') ? 340 : 0);
+      const vh = viewport.clientHeight;
+      state.cam.scale = Math.min(1.5, targetScale);
+      state.cam.x = vw / 2 - wx * state.cam.scale;
+      state.cam.y = vh / 2 - wy * state.cam.scale;
+      applyCamera();
+    }
+
+    // ---------- Tools ----------
+    function setTool(tool) {
+      state.tool = tool;
+      document.querySelectorAll('.tool-btn').forEach((b) => {
+        b.classList.toggle('active', b.dataset.tool === tool);
+      });
+      viewport.classList.toggle('tool-hand', tool === 'hand');
+      viewport.classList.toggle('tool-comment', tool === 'comment');
+      if (tool !== 'comment') closeComposer();
+    }
+
+    document.querySelectorAll('.tool-btn').forEach((b) => {
+      b.addEventListener('click', () => setTool(b.dataset.tool));
+    });
+
+    // ---------- Pan & Zoom Events ----------
+    viewport.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      if (e.ctrlKey || e.metaKey) {
+        const factor = Math.exp(-e.deltaY * 0.008);
+        zoomAt(e.clientX, e.clientY, factor);
+      } else {
+        state.cam.x -= e.deltaX;
+        state.cam.y -= e.deltaY;
+        applyCamera();
+      }
+    }, { passive: false });
+
+    viewport.addEventListener('mousedown', (e) => {
+      if (e.target.closest('.pin')) return;
+      const isPan = state.tool === 'hand' || state.spaceDown || e.button === 1;
+      if (isPan) {
+        e.preventDefault();
+        state.dragging = true;
+        viewport.classList.add('dragging');
+        state.dragStart = { x: e.clientX, y: e.clientY, camX: state.cam.x, camY: state.cam.y };
+        return;
+      }
+
+      if (state.tool === 'comment' && e.button === 0) {
+        e.preventDefault();
+        closeThreadPopover();
+        openComposerAtEvent(e);
+        return;
+      }
+
+      closeThreadPopover();
+    });
+
+    window.addEventListener('mousemove', (e) => {
+      if (!state.dragging) return;
+      state.cam.x = state.dragStart.camX + (e.clientX - state.dragStart.x);
+      state.cam.y = state.dragStart.camY + (e.clientY - state.dragStart.y);
+      applyCamera();
+    });
+
+    window.addEventListener('mouseup', () => {
+      if (!state.dragging) return;
+      state.dragging = false;
+      viewport.classList.remove('dragging');
+    });
+
+    // Keyboard shortcuts (Figma-like, layout-independent via e.code)
+    function handleKeyDown(e) {
+      const tag = (e.target && e.target.tagName || '').toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
+
+      const noMod = !e.metaKey && !e.ctrlKey && !e.altKey;
+      if (e.code === 'Space') {
+        e.preventDefault();
+        state.spaceDown = true;
+        viewport.classList.add('space-pan');
+      } else if (e.code === 'KeyV' && noMod) {
+        setTool('select');
+      } else if (e.code === 'KeyH' && noMod) {
+        setTool('hand');
+      } else if (e.code === 'KeyC' && noMod) {
+        setTool('comment');
+      } else if (e.code === 'KeyR' && noMod) {
+        reloadFrames();
+      } else if (e.shiftKey && e.code === 'Digit1' && noMod) {
+        e.preventDefault();
+        fitToScreen();
+      } else if (e.shiftKey && e.code === 'Digit0' && noMod) {
+        e.preventDefault();
+        state.cam.scale = 1;
+        applyCamera();
+      } else if (e.code === 'Backslash' && noMod) {
+        toggleLeftSidebar();
+      } else if (e.code === 'Escape') {
+        closeConfirmModal();
+        closeComposer();
+        closeThreadPopover();
+        if (state.tool === 'comment') setTool('select');
+      }
+    }
+
+    function handleKeyUp(e) {
+      if (e.code === 'Space') {
+        state.spaceDown = false;
+        viewport.classList.remove('space-pan');
+      }
+    }
+
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keyup', handleKeyUp);
+
+    document.getElementById('zoomInBtn').addEventListener('click', () => {
+      zoomAt(window.innerWidth / 2, window.innerHeight / 2, 1.2);
+    });
+    document.getElementById('zoomOutBtn').addEventListener('click', () => {
+      zoomAt(window.innerWidth / 2, window.innerHeight / 2, 1 / 1.2);
+    });
+    zoomResetBtn.addEventListener('click', () => {
+      zoomAt(window.innerWidth / 2, window.innerHeight / 2, 1 / state.cam.scale);
+    });
+    document.getElementById('fitBtn').addEventListener('click', fitToScreen);
+    document.getElementById('reloadFramesBtn').addEventListener('click', reloadFrames);
+
+    async function reloadFrames() {
+      state.frameCacheBust = Date.now();
+      if (state.project && state.project.id) {
+        try {
+          const [projRes, commRes] = await Promise.all([
+            fetch(`/api/projects/${encodeURIComponent(state.project.id)}`, { cache: 'no-store' }),
+            fetch(`/api/projects/${encodeURIComponent(state.project.id)}/comments`, { cache: 'no-store' }),
+          ]);
+          state.project = await projRes.json();
+          state.comments = await commRes.json();
+          renderPages();
+        } catch {
+          // ignore network error and still re-render frames
+        }
+      }
+      renderCanvas();
+      renderDrawer();
+      if (state.focusedCommentId && threadPopover.classList.contains('open')) {
+        openThreadPopover(state.focusedCommentId, false);
+      }
+      showToast('Фреймы и комментарии обновлены');
+    }
+
+    // ---------- Comments Composer ----------
+    function openComposerAtEvent(e) {
+      const rect = viewport.getBoundingClientRect();
+      const wx = (e.clientX - rect.left - state.cam.x) / state.cam.scale;
+      const wy = (e.clientY - rect.top - state.cam.y) / state.cam.scale;
+
+      const page = getCurrentPage();
+      let hitFrame = null;
+      if (page && page.frames) {
+        for (const f of page.frames) {
+          const fh = f._renderedHeight || f.height;
+          if (wx >= f.x && wx <= f.x + f.width && wy >= f.y && wy <= f.y + fh) {
+            hitFrame = f;
+            break;
+          }
+        }
+      }
+
+      state.pendingComment = {
+        pageId: page ? page.id : '',
+        frameId: hitFrame ? hitFrame.id : null,
+        frameTitle: hitFrame ? hitFrame.title : 'Холст',
+        x: hitFrame ? Math.round(wx - hitFrame.x) : Math.round(wx),
+        y: hitFrame ? Math.round(wy - hitFrame.y) : Math.round(wy),
+      };
+
+      composerTargetLabel.textContent = hitFrame
+        ? `${hitFrame.title} (${state.pendingComment.x}, ${state.pendingComment.y})`
+        : `Холст (${state.pendingComment.x}, ${state.pendingComment.y})`;
+
+      const left = Math.min(window.innerWidth - 330, Math.max(16, e.clientX + 14));
+      const top = Math.min(window.innerHeight - 190, Math.max(58, e.clientY + 14));
+      composer.style.left = `${left}px`;
+      composer.style.top = `${top}px`;
+      composer.classList.add('open');
+      composerInput.value = '';
+      composerInput.focus();
+    }
+
+    function closeComposer() {
+      composer.classList.remove('open');
+      state.pendingComment = null;
+    }
+
+    document.getElementById('composerCancel').addEventListener('click', closeComposer);
+    document.getElementById('composerSave').addEventListener('click', submitComment);
+    composerInput.addEventListener('keydown', (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+        e.preventDefault();
+        submitComment();
+      } else if (e.key === 'Escape') {
+        closeComposer();
+      }
+    });
+
+    async function submitComment() {
+      const text = composerInput.value.trim();
+      if (!text || !state.pendingComment || !state.project) return;
+      const res = await fetch(`/api/projects/${encodeURIComponent(state.project.id)}/comments`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...state.pendingComment, text }),
+      });
+      if (!res.ok) return showToast('Ошибка сохранения');
+      const saved = await res.json();
+      state.comments.push(saved);
+      state.focusedCommentId = saved.id;
+      closeComposer();
+      renderPages();
+      renderPins();
+      renderDrawer();
+      showToast('Коммент сохранён в comments.json');
+    }
+
+    async function toggleResolve(c) {
+      const nextStatus = c.status === 'resolved' ? 'open' : 'resolved';
+      const res = await fetch(`/api/projects/${encodeURIComponent(state.project.id)}/comments/${encodeURIComponent(c.id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: nextStatus }),
+      });
+      if (!res.ok) return;
+      const updated = await res.json();
+      const idx = state.comments.findIndex((x) => x.id === c.id);
+      if (idx !== -1) state.comments[idx] = updated;
+      renderPages();
+      renderPins();
+      renderDrawer();
+    }
+
+    async function removeComment(c) {
+      const res = await fetch(`/api/projects/${encodeURIComponent(state.project.id)}/comments/${encodeURIComponent(c.id)}`, {
+        method: 'DELETE',
+      });
+      if (!res.ok) return;
+      state.comments = state.comments.filter((x) => x.id !== c.id);
+      renderPages();
+      renderPins();
+      renderDrawer();
+    }
+
+    // ---------- Drawer ----------
+    document.getElementById('drawerToggleBtn').addEventListener('click', () => {
+      drawer.classList.toggle('open');
+      document.getElementById('drawerToggleBtn').classList.toggle('active', drawer.classList.contains('open'));
+    });
+    document.getElementById('drawerCloseBtn').addEventListener('click', () => {
+      drawer.classList.remove('open');
+      document.getElementById('drawerToggleBtn').classList.remove('active', false);
+    });
+    document.querySelectorAll('.filter-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.filter = btn.dataset.filter;
+        document.querySelectorAll('.filter-btn').forEach((b) => b.classList.toggle('active', b === btn));
+        renderDrawer();
+      });
+    });
+
+    // ---------- Left Sidebar (Pages & Frames) ----------
+    const leftSidebar = document.getElementById('leftSidebar');
+    const leftSidebarToggleBtn = document.getElementById('leftSidebarToggleBtn');
+    const framesList = document.getElementById('framesList');
+    const currentPageLabel = document.getElementById('currentPageLabel');
+    const canvasHint = document.querySelector('.canvas-hint');
+
+    function toggleLeftSidebar() {
+      const collapsed = leftSidebar.classList.toggle('collapsed');
+      viewport.classList.toggle('sidebar-collapsed', collapsed);
+      canvasHint.classList.toggle('sidebar-collapsed', collapsed);
+      leftSidebarToggleBtn.classList.toggle('active', !collapsed);
+    }
+    leftSidebarToggleBtn.addEventListener('click', toggleLeftSidebar);
+
+    function focusFrame(f) {
+      const fh = f._renderedHeight || f.height;
+      const vw = viewport.clientWidth - (drawer.classList.contains('open') ? 340 : 0);
+      const vh = viewport.clientHeight;
+      const pad = 64;
+      const scale = Math.min(1, Math.min((vw - pad * 2) / f.width, (vh - pad * 2) / fh));
+      state.cam.scale = Math.max(0.25, scale);
+      state.cam.x = (vw - f.width * state.cam.scale) / 2 - f.x * state.cam.scale;
+      state.cam.y = (vh - fh * state.cam.scale) / 2 - f.y * state.cam.scale;
+      applyCamera();
+    }
+
+    function renderFramesNav() {
+      framesList.innerHTML = '';
+      const page = getCurrentPage();
+      if (!page) return;
+      for (const f of page.frames || []) {
+        const btn = document.createElement('button');
+        btn.className = 'frame-nav-item';
+        btn.title = `${f.title} (${f.width}×${f._renderedHeight || f.height})`;
+        btn.innerHTML = `<span class="frame-icon">#</span><span>${escapeHtml(f.title)}</span>`;
+        btn.addEventListener('click', () => focusFrame(f));
+        framesList.appendChild(btn);
+      }
+    }
+
+    // ---------- Rendering ----------
+    async function renamePage(page, newName) {
+      const trimmed = String(newName || '').trim();
+      if (!trimmed || trimmed === page.name || !state.project) {
+        renderPages();
+        return;
+      }
+      try {
+        const res = await fetch(
+          `/api/projects/${encodeURIComponent(state.project.id)}/pages/${encodeURIComponent(page.id)}`,
+          {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name: trimmed }),
+          },
+        );
+        if (!res.ok) throw new Error('Не удалось переименовать');
+        state.project = await res.json();
+        renderPages();
+        renderDrawer();
+        showToast(`Холст переименован: ${trimmed}`);
+      } catch (err) {
+        renderPages();
+        showToast('Ошибка переименования холста');
+      }
+    }
+
+    function startPageRename(page, rowEl) {
+      const nameSpan = rowEl.querySelector('.page-tab-name');
+      if (!nameSpan) return;
+      const input = document.createElement('input');
+      input.type = 'text';
+      input.className = 'page-rename-input';
+      input.value = page.name;
+      let done = false;
+      const commit = () => {
+        if (done) return;
+        done = true;
+        renamePage(page, input.value);
+      };
+      const cancel = () => {
+        if (done) return;
+        done = true;
+        renderPages();
+      };
+      input.addEventListener('click', (e) => e.stopPropagation());
+      input.addEventListener('dblclick', (e) => e.stopPropagation());
+      input.addEventListener('keydown', (e) => {
+        e.stopPropagation();
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          commit();
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          cancel();
+        }
+      });
+      input.addEventListener('blur', commit);
+      nameSpan.replaceWith(input);
+      input.focus();
+      input.select();
+    }
+
+    function renderPages() {
+      if (!state.project) return;
+      pagesBar.innerHTML = '';
+      const curPage = getCurrentPage();
+      currentPageLabel.textContent = curPage ? curPage.name : '';
+
+      for (const page of state.project.pages || []) {
+        const openCount = state.comments.filter((c) => c.pageId === page.id && c.status !== 'resolved').length;
+        const row = document.createElement('div');
+        row.className = `page-tab ${page.id === state.pageId ? 'active' : ''}`;
+        row.setAttribute('role', 'button');
+        row.tabIndex = 0;
+        row.innerHTML = `
+          <span class="page-tab-name" title="Двойной клик для переименования">${escapeHtml(page.name)}</span>
+          <span class="page-tab-right">
+            <button type="button" class="page-rename-btn" title="Переименовать холст">✎</button>
+            ${openCount > 0 ? `<span class="page-badge">${openCount}</span>` : ''}
+          </span>
+        `;
+        row.addEventListener('click', (e) => {
+          if (e.target.closest('.page-rename-btn') || e.target.closest('.page-rename-input')) return;
+          state.pageId = page.id;
+          renderPages();
+          renderCanvas();
+          fitToScreen();
+        });
+        row.addEventListener('dblclick', (e) => {
+          e.stopPropagation();
+          startPageRename(page, row);
+        });
+        row.querySelector('.page-rename-btn').addEventListener('click', (e) => {
+          e.stopPropagation();
+          startPageRename(page, row);
+        });
+        pagesBar.appendChild(row);
+      }
+
+      renderFramesNav();
+      const totalOpen = state.comments.filter((c) => c.status !== 'resolved').length;
+      document.getElementById('openCommentsBadge').textContent = String(totalOpen);
+    }
+
+    function renderCanvas() {
+      world.innerHTML = '';
+      const page = getCurrentPage();
+      if (!page) return;
+
+      // Render Figma-style visual sections behind artboards
+      for (const sec of page.sections || []) {
+        const el = document.createElement('div');
+        el.className = 'canvas-section';
+        el.style.left = `${sec.x}px`;
+        el.style.top = `${sec.y}px`;
+        el.style.width = `${sec.width}px`;
+        el.style.height = `${sec.height}px`;
+        if (sec.tint) {
+          el.style.background = sec.tint;
+        }
+        el.innerHTML = `<div class="canvas-section-label">${escapeHtml(sec.title)}</div>`;
+        world.appendChild(el);
+      }
+
+      const frames = page.frames || [];
+      let loadedCount = 0;
+
+      for (const f of frames) {
+        f._renderedHeight = f.height;
+
+        const art = document.createElement('div');
+        art.className = 'artboard';
+        art.style.left = `${f.x}px`;
+        art.style.top = `${f.y}px`;
+        art.style.width = `${f.width}px`;
+
+        const header = document.createElement('div');
+        header.className = 'artboard-header';
+        header.innerHTML = `
+          <span class="artboard-title">${escapeHtml(f.title)}</span>
+          <span class="artboard-dims">${f.width} × ${f.height}</span>
+        `;
+        const dimsEl = header.querySelector('.artboard-dims');
+
+        const body = document.createElement('div');
+        body.className = 'artboard-body';
+        body.style.width = `${f.width}px`;
+        body.style.height = `${f.height}px`;
+
+        const iframe = document.createElement('iframe');
+        iframe.src = `/frames/${encodeURIComponent(state.project.id)}/${f.file}?t=${state.frameCacheBust}`;
+        iframe.setAttribute('scrolling', 'no');
+
+        const syncFrameHeight = () => {
+          try {
+            const doc = iframe.contentDocument;
+            if (!doc || !doc.body) return;
+            doc.documentElement.style.overflow = 'hidden';
+            doc.body.style.overflow = 'hidden';
+            const contentH = Math.max(
+              f.height,
+              doc.documentElement.scrollHeight || 0,
+              doc.body.scrollHeight || 0
+            );
+            if (contentH !== f._renderedHeight) {
+              f._renderedHeight = contentH;
+              body.style.height = `${contentH}px`;
+              dimsEl.textContent = `${f.width} × ${contentH}`;
+            }
+          } catch {}
+        };
+
+        iframe.addEventListener('load', () => {
+          syncFrameHeight();
+          try {
+            const doc = iframe.contentDocument;
+            const win = iframe.contentWindow;
+            if (doc && win) {
+              // Forward wheel (pan/zoom) from inside iframe to canvas so frame never scrolls
+              win.addEventListener('wheel', (we) => {
+                we.preventDefault();
+                const iframeRect = iframe.getBoundingClientRect();
+                const clientX = iframeRect.left + we.clientX * state.cam.scale;
+                const clientY = iframeRect.top + we.clientY * state.cam.scale;
+                if (we.ctrlKey || we.metaKey) {
+                  const factor = Math.exp(-we.deltaY * 0.008);
+                  zoomAt(clientX, clientY, factor);
+                } else {
+                  state.cam.x -= we.deltaX;
+                  state.cam.y -= we.deltaY;
+                  applyCamera();
+                }
+              }, { passive: false });
+
+              // Keep height synced if content inside frame resizes
+              if (typeof ResizeObserver !== 'undefined') {
+                const ro = new ResizeObserver(syncFrameHeight);
+                ro.observe(doc.body);
+              }
+
+              // Forward hotkeys even when focus is inside a frame
+              win.addEventListener('keydown', handleKeyDown);
+              win.addEventListener('keyup', handleKeyUp);
+            }
+          } catch {}
+
+          loadedCount += 1;
+          if (loadedCount === frames.length) {
+            fitToScreen();
+          }
+        });
+
+        const shield = document.createElement('div');
+        shield.className = 'frame-shield';
+
+        body.appendChild(iframe);
+        body.appendChild(shield);
+        art.appendChild(header);
+        art.appendChild(body);
+        world.appendChild(art);
+      }
+
+      renderPins();
+    }
+
+    function getCommentWorldPos(c) {
+      const page = getCurrentPage();
+      if (c.frameId && page) {
+        const f = (page.frames || []).find((fr) => fr.id === c.frameId);
+        if (f) return { x: f.x + c.x, y: f.y + c.y };
+      }
+      return { x: c.x, y: c.y };
+    }
+
+    // ---------- Figma Thread Popover ----------
+    const threadPopover = document.getElementById('threadPopover');
+    const threadPopPinNum = document.getElementById('threadPopPinNum');
+    const threadPopLoc = document.getElementById('threadPopLoc');
+    const threadPopResolveBtn = document.getElementById('threadPopResolveBtn');
+    const threadPopDeleteBtn = document.getElementById('threadPopDeleteBtn');
+    const threadPopCloseBtn = document.getElementById('threadPopCloseBtn');
+    const threadMessages = document.getElementById('threadMessages');
+    const threadReplyInput = document.getElementById('threadReplyInput');
+    const threadReplySendBtn = document.getElementById('threadReplySendBtn');
+
+    function getThreadReplies(c) {
+      if (Array.isArray(c.replies) && c.replies.length > 0) return c.replies;
+      if (c.agentReply) {
+        return [{
+          id: 'legacy_reply',
+          author: 'Агент',
+          text: c.agentReply,
+          createdAt: c.updatedAt || c.createdAt,
+        }];
+      }
+      return [];
+    }
+
+    function formatTime(iso) {
+      if (!iso) return '';
+      try {
+        const raw = String(iso).trim();
+        const d = /^\d+$/.test(raw) ? new Date(Number(raw)) : new Date(raw);
+        if (Number.isNaN(d.getTime())) return '';
+        return d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+      } catch {
+        return '';
+      }
+    }
+
+    function positionThreadPopover() {
+      if (!threadPopover || !threadPopover.classList.contains('open') || !state.focusedCommentId) return;
+      const c = state.comments.find((x) => x.id === state.focusedCommentId);
+      if (!c || c.pageId !== state.pageId) {
+        closeThreadPopover();
+        return;
+      }
+      const pos = getCommentWorldPos(c);
+      const vpRect = viewport.getBoundingClientRect();
+      const sx = vpRect.left + state.cam.x + pos.x * state.cam.scale;
+      const sy = vpRect.top + state.cam.y + pos.y * state.cam.scale;
+      const popW = 340;
+      const popH = Math.min(460, threadPopover.offsetHeight || 320);
+      const rightBound = window.innerWidth - (drawer.classList.contains('open') ? 356 : 16);
+
+      let left = sx + 20;
+      if (left + popW > rightBound) left = sx - popW - 20;
+      left = Math.max(vpRect.left + 12, Math.min(rightBound - popW, left));
+      const top = Math.max(58, Math.min(window.innerHeight - popH - 16, sy - 42));
+
+      threadPopover.style.left = `${left}px`;
+      threadPopover.style.top = `${top}px`;
+    }
+
+    function openThreadPopover(commentId, focusInput = false) {
+      const c = state.comments.find((x) => x.id === commentId);
+      if (!c) return;
+      state.focusedCommentId = c.id;
+      closeComposer();
+
+      const globalIdx = state.comments.findIndex((x) => x.id === c.id) + 1;
+      threadPopPinNum.textContent = String(globalIdx);
+      threadPopPinNum.classList.toggle('resolved', c.status === 'resolved');
+      threadPopLoc.textContent = c.frameTitle || 'Холст';
+      threadPopResolveBtn.title = c.status === 'resolved' ? 'Переоткрыть тред' : 'Отметить решённым';
+      threadPopResolveBtn.textContent = c.status === 'resolved' ? '↺' : '✓';
+
+      const allMsgs = [
+        { id: c.id, isRoot: true, author: c.author || 'Ты', text: c.text, createdAt: c.createdAt },
+        ...getThreadReplies(c).map((r) => ({ ...r, isRoot: false })),
+      ];
+
+      threadMessages.innerHTML = '';
+      for (const m of allMsgs) {
+        const isAgent = m.author === 'Агент';
+        const canModify = !isAgent && m.id !== 'legacy_reply';
+        const row = document.createElement('div');
+        row.className = `thread-msg ${isAgent ? 'is-agent' : ''}`;
+        row.innerHTML = `
+          <div class="thread-msg-meta">
+            <span class="thread-msg-author">
+              ${escapeHtml(m.author || 'Ты')}
+              ${isAgent ? '<span class="author-tag">AI</span>' : ''}
+            </span>
+            <span class="thread-msg-right">
+              ${canModify ? `<button class="msg-act-btn" data-edit title="Редактировать">✎</button>` : ''}
+              ${canModify && !m.isRoot ? `<button class="msg-act-btn" data-del title="Удалить сообщение">✕</button>` : ''}
+              <span>${formatTime(m.createdAt)}</span>
+            </span>
+          </div>
+          <div class="thread-msg-body">${escapeHtml(m.text)}</div>
+        `;
+
+        const editBtn = row.querySelector('[data-edit]');
+        if (editBtn) {
+          editBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const bodyEl = row.querySelector('.thread-msg-body');
+            const wrap = document.createElement('div');
+            wrap.className = 'msg-edit-wrap';
+            wrap.innerHTML = `
+              <textarea></textarea>
+              <div class="msg-edit-actions">
+                <button class="btn-mini" data-cancel>Отмена</button>
+                <button class="btn-mini btn-mini-primary" data-save>Сохранить</button>
+              </div>
+            `;
+            const ta = wrap.querySelector('textarea');
+            ta.value = m.text;
+            bodyEl.replaceWith(wrap);
+            ta.focus();
+            ta.setSelectionRange(ta.value.length, ta.value.length);
+
+            const doSave = async () => {
+              const nextText = ta.value.trim();
+              if (!nextText) return;
+              const url = m.isRoot
+                ? `/api/projects/${encodeURIComponent(state.project.id)}/comments/${encodeURIComponent(c.id)}`
+                : `/api/projects/${encodeURIComponent(state.project.id)}/comments/${encodeURIComponent(c.id)}/replies/${encodeURIComponent(m.id)}`;
+              const res = await fetch(url, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ text: nextText }),
+              });
+              if (!res.ok) return showToast('Ошибка сохранения');
+              const updated = await res.json();
+              const idx = state.comments.findIndex((x) => x.id === updated.id);
+              if (idx !== -1) state.comments[idx] = updated;
+              openThreadPopover(updated.id, false);
+              showToast('Изменения сохранены');
+            };
+
+            wrap.querySelector('[data-cancel]').addEventListener('click', () => openThreadPopover(c.id, false));
+            wrap.querySelector('[data-save]').addEventListener('click', doSave);
+            ta.addEventListener('keydown', (ke) => {
+              if ((ke.metaKey || ke.ctrlKey) && ke.key === 'Enter') {
+                ke.preventDefault();
+                doSave();
+              } else if (ke.key === 'Escape') {
+                ke.stopPropagation();
+                openThreadPopover(c.id, false);
+              }
+            });
+          });
+        }
+
+        const delBtn = row.querySelector('[data-del]');
+        if (delBtn) {
+          delBtn.addEventListener('click', async (e) => {
+            e.stopPropagation();
+            const res = await fetch(
+              `/api/projects/${encodeURIComponent(state.project.id)}/comments/${encodeURIComponent(c.id)}/replies/${encodeURIComponent(m.id)}`,
+              { method: 'DELETE' }
+            );
+            if (!res.ok) return showToast('Ошибка удаления');
+            const updated = await res.json();
+            const idx = state.comments.findIndex((x) => x.id === updated.id);
+            if (idx !== -1) state.comments[idx] = updated;
+            openThreadPopover(updated.id, false);
+            showToast('Сообщение удалено');
+          });
+        }
+
+        threadMessages.appendChild(row);
+      }
+
+      threadPopover.classList.add('open');
+      positionThreadPopover();
+      threadMessages.scrollTop = threadMessages.scrollHeight;
+      if (focusInput) threadReplyInput.focus();
+      renderPins();
+      renderDrawer();
+    }
+
+    function closeThreadPopover() {
+      if (!threadPopover) return;
+      threadPopover.classList.remove('open');
+      threadReplyInput.value = '';
+    }
+
+    async function sendThreadReply() {
+      const text = threadReplyInput.value.trim();
+      if (!text || !state.focusedCommentId || !state.project) return;
+      const res = await fetch(
+        `/api/projects/${encodeURIComponent(state.project.id)}/comments/${encodeURIComponent(state.focusedCommentId)}/replies`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text, author: 'Ты' }),
+        }
+      );
+      if (!res.ok) return showToast('Ошибка отправки ответа');
+      const updated = await res.json();
+      const idx = state.comments.findIndex((x) => x.id === updated.id);
+      if (idx !== -1) state.comments[idx] = updated;
+      threadReplyInput.value = '';
+      renderPages();
+      openThreadPopover(updated.id, true);
+      showToast('Ответ сохранён в comments.json');
+    }
+
+    threadPopCloseBtn.addEventListener('click', closeThreadPopover);
+    threadPopResolveBtn.addEventListener('click', async () => {
+      const c = state.comments.find((x) => x.id === state.focusedCommentId);
+      if (!c) return;
+      await toggleResolve(c);
+      openThreadPopover(c.id, false);
+    });
+    threadPopDeleteBtn.addEventListener('click', async () => {
+      const c = state.comments.find((x) => x.id === state.focusedCommentId);
+      if (!c) return;
+      closeThreadPopover();
+      await removeComment(c);
+    });
+    threadReplySendBtn.addEventListener('click', sendThreadReply);
+    threadReplyInput.addEventListener('keydown', (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+        e.preventDefault();
+        sendThreadReply();
+      } else if (e.key === 'Escape') {
+        closeThreadPopover();
+      }
+    });
+
+    function renderPins() {
+      world.querySelectorAll('.pin').forEach((p) => p.remove());
+      const page = getCurrentPage();
+      if (!page) return;
+
+      state.comments.forEach((c, idx) => {
+        if (c.pageId !== page.id) return;
+        const pos = getCommentWorldPos(c);
+        const pin = document.createElement('button');
+        pin.className = `pin ${c.status === 'resolved' ? 'resolved' : ''} ${c.id === state.focusedCommentId ? 'focused' : ''}`;
+        pin.style.left = `${pos.x}px`;
+        pin.style.top = `${pos.y}px`;
+        pin.textContent = String(idx + 1);
+        pin.title = `${c.frameTitle}: ${c.text}`;
+        pin.addEventListener('click', (e) => {
+          e.stopPropagation();
+          openThreadPopover(c.id, true);
+        });
+        world.appendChild(pin);
+      });
+    }
+
+    // ---------- Delete All Confirm Modal ----------
+    const confirmModal = document.getElementById('confirmModal');
+    const confirmModalText = document.getElementById('confirmModalText');
+    const deleteAllCommentsBtn = document.getElementById('deleteAllCommentsBtn');
+
+    function openConfirmModal() {
+      if (!state.project || state.comments.length === 0) return;
+      confirmModalText.textContent = `Будут удалены все ${state.comments.length} комментариев и тредов проекта «${state.project.name}» из comments.json. Это действие нельзя отменить.`;
+      confirmModal.classList.add('open');
+    }
+
+    function closeConfirmModal() {
+      confirmModal.classList.remove('open');
+    }
+
+    deleteAllCommentsBtn.addEventListener('click', openConfirmModal);
+    document.getElementById('confirmCancelBtn').addEventListener('click', closeConfirmModal);
+    confirmModal.addEventListener('click', (e) => {
+      if (e.target === confirmModal) closeConfirmModal();
+    });
+    document.getElementById('confirmDeleteBtn').addEventListener('click', async () => {
+      if (!state.project) return;
+      const res = await fetch(`/api/projects/${encodeURIComponent(state.project.id)}/comments`, {
+        method: 'DELETE',
+      });
+      if (!res.ok) return showToast('Ошибка удаления');
+      state.comments = [];
+      state.focusedCommentId = null;
+      closeConfirmModal();
+      closeThreadPopover();
+      renderPages();
+      renderPins();
+      renderDrawer();
+      showToast('Все комментарии удалены');
+    });
+
+    function renderDrawer() {
+      const filtered = state.comments.filter((c) => {
+        if (state.filter === 'open') return c.status !== 'resolved';
+        if (state.filter === 'resolved') return c.status === 'resolved';
+        return true;
+      });
+      document.getElementById('drawerCountLabel').textContent = `${filtered.length} шт.`;
+      deleteAllCommentsBtn.style.display = state.comments.length > 0 ? 'inline-flex' : 'none';
+
+      if (filtered.length === 0) {
+        drawerList.innerHTML = `
+          <div style="text-align:center; padding:36px 12px; color:var(--text-muted); font-size:12.5px; line-height:1.5;">
+            Комментариев пока нет.<br/><br/>
+            Нажми <strong>C</strong> и кликни в любое место на фрейме.
+          </div>
+        `;
+        return;
+      }
+
+      drawerList.innerHTML = '';
+      filtered.forEach((c) => {
+        const globalIdx = state.comments.findIndex((x) => x.id === c.id) + 1;
+        const page = (state.project.pages || []).find((p) => p.id === c.pageId);
+        const replies = getThreadReplies(c);
+        const lastReply = replies[replies.length - 1];
+        const card = document.createElement('div');
+        card.className = `comment-card ${c.id === state.focusedCommentId ? 'focused' : ''}`;
+        card.innerHTML = `
+          <div class="comment-card-head">
+            <span><span class="comment-pin-dot ${c.status === 'resolved' ? 'resolved' : ''}">${globalIdx}</span><strong>${escapeHtml(c.author || 'Ты')}</strong></span>
+            <span>${page ? escapeHtml(page.name) : ''}</span>
+          </div>
+          <div class="comment-loc">${escapeHtml(c.frameTitle || 'Холст')} · (${c.x}, ${c.y})</div>
+          <p class="comment-text">${escapeHtml(c.text)}</p>
+          ${lastReply ? `<div class="comment-reply"><strong>${escapeHtml(lastReply.author)}:</strong> ${escapeHtml(lastReply.text)}</div>` : ''}
+          <div class="comment-actions">
+            <span style="margin-right:auto; font-size:11px; color:var(--text-muted); align-self:center;">
+              ${replies.length > 0 ? `Ответов: ${replies.length}` : 'Открыть тред'}
+            </span>
+            <button class="btn-mini" data-action="resolve">${c.status === 'resolved' ? 'Переоткрыть' : 'Решено'}</button>
+            <button class="btn-mini" data-action="delete">Удалить</button>
+          </div>
+        `;
+        card.addEventListener('click', (e) => {
+          if (e.target.closest('button')) return;
+          state.focusedCommentId = c.id;
+          if (c.pageId && c.pageId !== state.pageId) {
+            state.pageId = c.pageId;
+            renderPages();
+            renderCanvas();
+          }
+          const pos = getCommentWorldPos(c);
+          centerOnWorldPoint(pos.x, pos.y);
+          openThreadPopover(c.id, true);
+        });
+        card.querySelector('[data-action="resolve"]').addEventListener('click', (e) => {
+          e.stopPropagation();
+          toggleResolve(c);
+        });
+        card.querySelector('[data-action="delete"]').addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (state.focusedCommentId === c.id) closeThreadPopover();
+          removeComment(c);
+        });
+        drawerList.appendChild(card);
+      });
+    }
+
+    function escapeHtml(str) {
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    // ---------- Data loading ----------
+    async function loadProject(projectId) {
+      const [projRes, commRes] = await Promise.all([
+        fetch(`/api/projects/${encodeURIComponent(projectId)}`, { cache: 'no-store' }),
+        fetch(`/api/projects/${encodeURIComponent(projectId)}/comments`, { cache: 'no-store' }),
+      ]);
+      state.project = await projRes.json();
+      state.comments = await commRes.json();
+      state.pageId = state.project.pages?.[0]?.id || null;
+      document.title = `${state.project.name} — Mockups`;
+      renderPages();
+      renderCanvas();
+      renderDrawer();
+      fitToScreen();
+    }
+
+    async function boot() {
+      const res = await fetch('/api/projects', { cache: 'no-store' });
+      state.projects = await res.json();
+      projectSelect.innerHTML = '';
+      for (const p of state.projects) {
+        const opt = document.createElement('option');
+        opt.value = p.id;
+        opt.textContent = p.name;
+        projectSelect.appendChild(opt);
+      }
+      projectSelect.addEventListener('change', () => loadProject(projectSelect.value));
+      if (state.projects.length > 0) {
+        const wanted = new URLSearchParams(window.location.search).get('project');
+        const initial = state.projects.find((p) => p.id === wanted) || state.projects[0];
+        projectSelect.value = initial.id;
+        await loadProject(initial.id);
+      }
+    }
+
+    boot();
+  </script>
+</body>
+</html>
