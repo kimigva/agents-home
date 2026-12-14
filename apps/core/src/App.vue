@@ -22,6 +22,48 @@ type CoreCat = 'memory' | 'skills' | 'mcp' | 'rules' | 'harnesses';
 type ProjTab = 'tasks' | 'memory' | 'skills' | 'artifacts' | 'mockups';
 type TaskSubTab = 'context' | 'resources' | 'artifacts' | 'mockups';
 type LifeCat = 'health' | 'preferences' | 'constraints' | 'profile';
+type TabKind = 'home' | 'work' | 'life' | 'project' | 'task' | 'artifact' | 'mockup';
+
+interface ArtifactViewerState {
+  entry: ArtifactEntry;
+  url: string;
+  mdHtml: string;
+  mobile: boolean;
+}
+
+interface MockupViewerState {
+  entry: MockupEntry;
+  url: string;
+}
+
+interface NavSnapshot {
+  view: Exclude<ViewMode, 'onboarding'>;
+  workTab: WorkTab;
+  coreCat: CoreCat | null;
+  projTab: ProjTab | null;
+  selectedProjectId: string;
+  taskFilter: 'active' | 'archived';
+  selectedTaskId: string;
+  taskSubTab: TaskSubTab;
+  lifeCat: LifeCat | null;
+  selectedDocPath: string;
+  selectedMcpName: string;
+  artifactId: string | null;
+  mockupId: string | null;
+}
+
+interface BrowserTab {
+  id: string;
+  pinned: boolean;
+  badge: 'new' | 'updated' | null;
+  history: NavSnapshot[];
+  historyIndex: number;
+  artifact: ArtifactViewerState | null;
+  mockup: MockupViewerState | null;
+  title: string;
+  kind: TabKind;
+  lastActiveAt: number;
+}
 
 const vaultInfo = ref<VaultInfo | null>(null);
 const vaultBusy = ref(false);
@@ -253,9 +295,554 @@ const selectedProjectId = ref<string>('');
 const projectFilter = ref<string>('all');
 const listFilter = ref('');
 
-// Embedded viewers
-const openArtifact = ref<{ entry: ArtifactEntry; url: string; mdHtml: string; mobile: boolean } | null>(null);
-const openMockup = ref<{ entry: MockupEntry; url: string } | null>(null);
+// Embedded viewers (synced with active tab)
+const openArtifact = ref<ArtifactViewerState | null>(null);
+const openMockup = ref<MockupViewerState | null>(null);
+
+// Browser-like tabs engine
+let tabSeq = 0;
+function nextTabId(): string {
+  tabSeq += 1;
+  return `tab_${Date.now()}_${tabSeq}`;
+}
+
+function defaultLauncherSnapshot(): NavSnapshot {
+  return {
+    view: 'launcher',
+    workTab: 'core',
+    coreCat: null,
+    projTab: null,
+    selectedProjectId: '',
+    taskFilter: 'active',
+    selectedTaskId: '',
+    taskSubTab: 'context',
+    lifeCat: null,
+    selectedDocPath: '',
+    selectedMcpName: '',
+    artifactId: null,
+    mockupId: null,
+  };
+}
+
+function makeFreshTab(snap?: NavSnapshot, pinned = false): BrowserTab {
+  const s = snap ? { ...snap } : defaultLauncherSnapshot();
+  return {
+    id: nextTabId(),
+    pinned,
+    badge: null,
+    history: [s],
+    historyIndex: 0,
+    artifact: null,
+    mockup: null,
+    title: s.view === 'launcher' ? 'Новая вкладка' : 'Agents Home',
+    kind: s.view === 'launcher' ? 'home' : 'work',
+    lastActiveAt: Date.now(),
+  };
+}
+
+const initialTab = makeFreshTab();
+const tabs = ref<BrowserTab[]>([initialTab]);
+const activeTabId = ref<string>(initialTab.id);
+const closedTabs = ref<BrowserTab[]>([]);
+const agentOpenMode = ref<'background' | 'focus'>(
+  (localStorage.getItem('agent_home_agent_open_mode') as 'background' | 'focus') || 'background'
+);
+const showTabsMenu = ref(false);
+const tabCtxMenu = ref<{ tabId: string; x: number; y: number } | null>(null);
+const tabStripRef = ref<HTMLElement | null>(null);
+const agentToast = ref<{ kicker: string; title: string; tabId: string } | null>(null);
+let agentToastTimer: number | undefined;
+let isRestoringNav = false;
+
+function setAgentOpenMode(mode: 'background' | 'focus') {
+  agentOpenMode.value = mode;
+  localStorage.setItem('agent_home_agent_open_mode', mode);
+}
+
+function showAgentToast(kicker: string, title: string, tabId: string) {
+  agentToast.value = { kicker, title, tabId };
+  window.clearTimeout(agentToastTimer);
+  agentToastTimer = window.setTimeout(() => {
+    agentToast.value = null;
+  }, 5500);
+}
+
+const activeTab = computed<BrowserTab>(() => {
+  return tabs.value.find((t) => t.id === activeTabId.value) || tabs.value[0];
+});
+
+const activeTabHasViewer = computed(() => Boolean(activeTab.value?.artifact || activeTab.value?.mockup));
+
+const canGoBack = computed(() => (activeTab.value?.historyIndex || 0) > 0);
+const canGoForward = computed(() => {
+  const t = activeTab.value;
+  return Boolean(t && t.historyIndex < t.history.length - 1);
+});
+
+// Keep up to 12 most recently used viewer tabs alive in DOM (v-show preserves iframe scroll/zoom!)
+const liveViewerTabs = computed<BrowserTab[]>(() => {
+  const withViewer = tabs.value.filter((t) => t.artifact || t.mockup);
+  if (withViewer.length <= 12) return withViewer;
+  const sorted = [...withViewer].sort((a, b) => {
+    if (a.id === activeTabId.value) return -1;
+    if (b.id === activeTabId.value) return 1;
+    return b.lastActiveAt - a.lastActiveAt;
+  });
+  const keepIds = new Set(sorted.slice(0, 12).map((t) => t.id));
+  return withViewer.filter((t) => keepIds.has(t.id));
+});
+
+const openArtifactTabMap = computed(() => {
+  const map = new Map<string, string>();
+  for (const t of tabs.value) {
+    if (t.artifact) map.set(t.artifact.entry.id, t.id);
+  }
+  return map;
+});
+
+const openMockupTabMap = computed(() => {
+  const map = new Map<string, string>();
+  for (const t of tabs.value) {
+    if (t.mockup) map.set(t.mockup.entry.id, t.id);
+  }
+  return map;
+});
+
+function captureCurrentSnapshot(): NavSnapshot {
+  const v: Exclude<ViewMode, 'onboarding'> = view.value === 'onboarding' ? 'launcher' : view.value;
+  return {
+    view: v,
+    workTab: workTab.value,
+    coreCat: coreCat.value,
+    projTab: projTab.value,
+    selectedProjectId: selectedProjectId.value,
+    taskFilter: taskFilter.value,
+    selectedTaskId: selectedTaskId.value,
+    taskSubTab: taskSubTab.value,
+    lifeCat: lifeCat.value,
+    selectedDocPath: selectedDoc.value?.path || '',
+    selectedMcpName: selectedMcp.value?.name || '',
+    artifactId: openArtifact.value?.entry.id || null,
+    mockupId: openMockup.value?.entry.id || null,
+  };
+}
+
+function snapshotKey(s: NavSnapshot): string {
+  if (s.artifactId) return `art:${s.artifactId}`;
+  if (s.mockupId) return `mock:${s.mockupId}`;
+  if (s.view === 'launcher') return 'launcher';
+  if (s.view === 'life') return `life:${s.lifeCat || ''}:${s.selectedDocPath}`;
+  if (s.workTab === 'projects') {
+    return `proj:${s.selectedProjectId}:${s.projTab || ''}:${s.selectedTaskId}:${s.taskSubTab}:${s.selectedDocPath}`;
+  }
+  if (s.workTab === 'core') {
+    return `core:${s.coreCat || ''}:${s.selectedDocPath}:${s.selectedMcpName}`;
+  }
+  return `work:${s.workTab}`;
+}
+
+function deriveTabMeta(s: NavSnapshot, art: ArtifactViewerState | null, mock: MockupViewerState | null): { title: string; kind: TabKind } {
+  if (art) return { title: art.entry.title, kind: 'artifact' };
+  if (mock) return { title: mock.entry.name, kind: 'mockup' };
+  if (s.view === 'launcher') return { title: 'Новая вкладка', kind: 'home' };
+  if (s.view === 'life') {
+    if (s.lifeCat === 'health') return { title: 'Здоровье и анализы', kind: 'life' };
+    if (s.lifeCat === 'preferences') return { title: 'Предпочтения', kind: 'life' };
+    if (s.lifeCat === 'constraints') return { title: 'Ограничения', kind: 'life' };
+    if (s.lifeCat === 'profile') return { title: 'Бытовой профиль', kind: 'life' };
+    return { title: 'Жизнь', kind: 'life' };
+  }
+  if (s.workTab === 'projects') {
+    if (s.selectedProjectId && overview.value) {
+      const p = overview.value.projects.find((x) => x.id === s.selectedProjectId);
+      if (p) {
+        if (s.projTab === 'tasks' && s.selectedTaskId) {
+          const t = p.tasks.find((x) => x.id === s.selectedTaskId);
+          if (t) return { title: `${t.id} ${t.title}`, kind: 'task' };
+        }
+        return { title: p.name, kind: 'project' };
+      }
+    }
+    return { title: 'Проекты', kind: 'project' };
+  }
+  if (s.workTab === 'artifacts') return { title: 'Артефакты', kind: 'artifact' };
+  if (s.workTab === 'mockups') return { title: 'Макеты', kind: 'mockup' };
+  if (s.coreCat === 'memory') return { title: 'Память', kind: 'work' };
+  if (s.coreCat === 'skills') return { title: 'Скиллы', kind: 'work' };
+  if (s.coreCat === 'mcp') return { title: 'MCP конфиг', kind: 'work' };
+  if (s.coreCat === 'rules') return { title: 'AGENTS.md', kind: 'work' };
+  if (s.coreCat === 'harnesses') return { title: 'Харнесы', kind: 'work' };
+  return { title: 'Core', kind: 'work' };
+}
+
+function findArtifactById(id: string): ArtifactEntry | null {
+  if (!overview.value) return null;
+  return (
+    overview.value.artifacts.find((a) => a.id === id) ||
+    overview.value.projects.flatMap((p) => p.tasks.flatMap((t) => t.artifacts)).find((a) => a.id === id) ||
+    null
+  );
+}
+
+function findMockupById(id: string): MockupEntry | null {
+  if (!overview.value) return null;
+  return (
+    overview.value.mockups.find((m) => m.id === id) ||
+    overview.value.projects.flatMap((p) => p.tasks.flatMap((t) => t.mockups)).find((m) => m.id === id) ||
+    null
+  );
+}
+
+async function buildArtifactState(a: ArtifactEntry, bustCache = false, keepMobile = false): Promise<ArtifactViewerState> {
+  const baseUrl = await api.ensureMockupsServer();
+  serverBaseUrl.value = baseUrl;
+  const isUnderArtifacts = a.relPath.startsWith('artifacts/');
+  const subPath = isUnderArtifacts ? a.relPath.replace(/^artifacts\//, '') : a.relPath;
+  const prefix = isUnderArtifacts ? 'artifacts' : 'vault-file';
+  const encoded = subPath.split('/').map(encodeURIComponent).join('/');
+  const url = `${baseUrl}/${prefix}/${encoded}${bustCache ? `?t=${Date.now()}` : ''}`;
+  let mdHtml = '';
+  if (!a.isHtml) {
+    const raw = await api.readTextFile(a.path);
+    const parsed = marked.parse(raw) as string;
+    const dirParts = subPath.split('/').slice(0, -1).map(encodeURIComponent);
+    const baseDir = `${baseUrl}/${prefix}/${dirParts.join('/')}`;
+    mdHtml = parsed.replace(/src="(?!https?:|data:|\/)([^"]+)"/g, (_, p: string) => {
+      const clean = p.replace(/^\.\//, '');
+      return `src="${baseDir}/${clean}${bustCache ? `?t=${Date.now()}` : ''}"`;
+    });
+  }
+  return { entry: a, url, mdHtml, mobile: keepMobile };
+}
+
+async function buildMockupState(m: MockupEntry, bustCache = false): Promise<MockupViewerState> {
+  const baseUrl = await api.ensureMockupsServer();
+  serverBaseUrl.value = baseUrl;
+  const url = `${baseUrl}/?project=${encodeURIComponent(m.id)}${bustCache ? `&t=${Date.now()}` : ''}`;
+  return { entry: m, url };
+}
+
+function updateTabMeta(tab: BrowserTab) {
+  const snap = tab.history[tab.historyIndex] || defaultLauncherSnapshot();
+  const meta = deriveTabMeta(snap, tab.artifact, tab.mockup);
+  tab.title = meta.title;
+  tab.kind = meta.kind;
+}
+
+function syncActiveTabSnapshot(pushHistory = true) {
+  if (isRestoringNav || view.value === 'onboarding') return;
+  const tab = activeTab.value;
+  if (!tab) return;
+  const snap = captureCurrentSnapshot();
+  tab.artifact = openArtifact.value;
+  tab.mockup = openMockup.value;
+  const cur = tab.history[tab.historyIndex];
+  if (!cur || snapshotKey(cur) !== snapshotKey(snap)) {
+    if (pushHistory) {
+      tab.history = tab.history.slice(0, tab.historyIndex + 1);
+      tab.history.push(snap);
+      if (tab.history.length > 40) {
+        tab.history.shift();
+      }
+      tab.historyIndex = tab.history.length - 1;
+    } else {
+      tab.history[tab.historyIndex] = snap;
+    }
+  } else {
+    tab.history[tab.historyIndex] = snap;
+  }
+  updateTabMeta(tab);
+}
+
+async function applySnapshotToActiveState(tab: BrowserTab, snap: NavSnapshot) {
+  isRestoringNav = true;
+  try {
+    view.value = snap.view;
+    workTab.value = snap.workTab;
+    coreCat.value = snap.coreCat;
+    projTab.value = snap.projTab;
+    selectedProjectId.value = snap.selectedProjectId;
+    taskFilter.value = snap.taskFilter;
+    selectedTaskId.value = snap.selectedTaskId;
+    taskSubTab.value = snap.taskSubTab;
+    lifeCat.value = snap.lifeCat;
+
+    if (snap.artifactId) {
+      if (tab.artifact && tab.artifact.entry.id === snap.artifactId) {
+        openArtifact.value = tab.artifact;
+      } else {
+        const found = findArtifactById(snap.artifactId);
+        if (found) {
+          const st = await buildArtifactState(found, false, false);
+          tab.artifact = st;
+          openArtifact.value = st;
+        } else {
+          tab.artifact = null;
+          openArtifact.value = null;
+        }
+      }
+      tab.mockup = null;
+      openMockup.value = null;
+    } else if (snap.mockupId) {
+      if (tab.mockup && tab.mockup.entry.id === snap.mockupId) {
+        openMockup.value = tab.mockup;
+      } else {
+        const found = findMockupById(snap.mockupId);
+        if (found) {
+          const st = await buildMockupState(found, false);
+          tab.mockup = st;
+          openMockup.value = st;
+        } else {
+          tab.mockup = null;
+          openMockup.value = null;
+        }
+      }
+      tab.artifact = null;
+      openArtifact.value = null;
+    } else {
+      tab.artifact = null;
+      tab.mockup = null;
+      openArtifact.value = null;
+      openMockup.value = null;
+    }
+
+    if (overview.value && snap.selectedDocPath) {
+      const allDocs = [
+        ...overview.value.memory,
+        ...overview.value.skills,
+        ...overview.value.personal,
+        ...(overview.value.agentsMd ? [overview.value.agentsMd] : []),
+        ...overview.value.projects.flatMap((p) => [...p.memory, ...p.skills]),
+      ];
+      selectedDoc.value = allDocs.find((d) => d.path === snap.selectedDocPath) || null;
+    } else {
+      syncDefaultSelection(true);
+    }
+
+    if (overview.value && snap.selectedMcpName) {
+      selectedMcp.value = overview.value.mcp.find((m) => m.name === snap.selectedMcpName) || overview.value.mcp[0] || null;
+    }
+    updateTabMeta(tab);
+  } finally {
+    window.setTimeout(() => {
+      isRestoringNav = false;
+    }, 0);
+  }
+}
+
+async function activateTab(tabId: string) {
+  showTabsMenu.value = false;
+  tabCtxMenu.value = null;
+  const target = tabs.value.find((t) => t.id === tabId);
+  if (!target) return;
+  if (target.id === activeTabId.value) {
+    target.badge = null;
+    return;
+  }
+  syncActiveTabSnapshot(false);
+  activeTabId.value = target.id;
+  target.badge = null;
+  target.lastActiveAt = Date.now();
+  const snap = target.history[target.historyIndex] || defaultLauncherSnapshot();
+  await applySnapshotToActiveState(target, snap);
+}
+
+async function openNewTab(snap?: NavSnapshot, activate = true): Promise<BrowserTab> {
+  showTabsMenu.value = false;
+  tabCtxMenu.value = null;
+  const tab = makeFreshTab(snap);
+  tabs.value.push(tab);
+  if (activate) {
+    await activateTab(tab.id);
+  }
+  return tab;
+}
+
+async function goBack() {
+  const tab = activeTab.value;
+  if (!tab || tab.historyIndex <= 0) return;
+  tab.historyIndex -= 1;
+  const snap = tab.history[tab.historyIndex];
+  await applySnapshotToActiveState(tab, snap);
+}
+
+async function goForward() {
+  const tab = activeTab.value;
+  if (!tab || tab.historyIndex >= tab.history.length - 1) return;
+  tab.historyIndex += 1;
+  const snap = tab.history[tab.historyIndex];
+  await applySnapshotToActiveState(tab, snap);
+}
+
+function exitViewerToSection(kind: 'artifacts' | 'mockups', projectId?: string) {
+  openArtifact.value = null;
+  openMockup.value = null;
+  view.value = 'work';
+  if (projectId && overview.value?.projects.some((p) => p.id === projectId)) {
+    workTab.value = 'projects';
+    selectedProjectId.value = projectId;
+    projTab.value = kind;
+  } else {
+    workTab.value = kind;
+    projectFilter.value = 'all';
+  }
+}
+
+async function closeTab(tabId: string, force = false) {
+  tabCtxMenu.value = null;
+  const idx = tabs.value.findIndex((t) => t.id === tabId);
+  if (idx < 0) return;
+  const target = tabs.value[idx];
+  if (target.pinned && !force) return;
+
+  closedTabs.value.unshift(target);
+  if (closedTabs.value.length > 15) closedTabs.value.pop();
+
+  if (tabs.value.length === 1) {
+    const fresh = makeFreshTab();
+    tabs.value = [fresh];
+    activeTabId.value = fresh.id;
+    await applySnapshotToActiveState(fresh, fresh.history[0]);
+    return;
+  }
+
+  const wasActive = target.id === activeTabId.value;
+  tabs.value.splice(idx, 1);
+  if (wasActive) {
+    const next = tabs.value[Math.min(idx, tabs.value.length - 1)];
+    activeTabId.value = next.id;
+    next.badge = null;
+    next.lastActiveAt = Date.now();
+    await applySnapshotToActiveState(next, next.history[next.historyIndex] || defaultLauncherSnapshot());
+  }
+}
+
+async function reopenClosedTab() {
+  const popped = closedTabs.value.shift();
+  if (!popped) return;
+  popped.id = nextTabId();
+  popped.badge = null;
+  tabs.value.push(popped);
+  await activateTab(popped.id);
+}
+
+function togglePinTab(tabId: string) {
+  tabCtxMenu.value = null;
+  const idx = tabs.value.findIndex((t) => t.id === tabId);
+  if (idx < 0) return;
+  const tab = tabs.value[idx];
+  tab.pinned = !tab.pinned;
+  // Keep pinned tabs grouped on the left like Chrome
+  const pinned = tabs.value.filter((t) => t.pinned);
+  const unpinned = tabs.value.filter((t) => !t.pinned);
+  tabs.value = [...pinned, ...unpinned];
+}
+
+async function duplicateTab(tabId: string) {
+  tabCtxMenu.value = null;
+  const src = tabs.value.find((t) => t.id === tabId);
+  if (!src) return;
+  const snap = src.history[src.historyIndex] || defaultLauncherSnapshot();
+  const copy = makeFreshTab({ ...snap }, false);
+  if (src.artifact) copy.artifact = { ...src.artifact };
+  if (src.mockup) copy.mockup = { ...src.mockup };
+  updateTabMeta(copy);
+  const idx = tabs.value.findIndex((t) => t.id === tabId);
+  tabs.value.splice(idx + 1, 0, copy);
+  await activateTab(copy.id);
+}
+
+async function closeOtherTabs(keepTabId: string) {
+  tabCtxMenu.value = null;
+  showTabsMenu.value = false;
+  const kept = tabs.value.filter((t) => t.id === keepTabId || t.pinned);
+  if (kept.length === 0) return;
+  tabs.value = kept;
+  if (!kept.some((t) => t.id === activeTabId.value)) {
+    await activateTab(kept[0].id);
+  }
+}
+
+async function closeTabsToRight(tabId: string) {
+  tabCtxMenu.value = null;
+  const idx = tabs.value.findIndex((t) => t.id === tabId);
+  if (idx < 0) return;
+  const kept = tabs.value.filter((t, i) => i <= idx || t.pinned);
+  tabs.value = kept;
+  if (!kept.some((t) => t.id === activeTabId.value)) {
+    await activateTab(kept[kept.length - 1].id);
+  }
+}
+
+async function closeAllUnpinnedTabs() {
+  showTabsMenu.value = false;
+  const kept = tabs.value.filter((t) => t.pinned);
+  if (kept.length === 0) {
+    const fresh = makeFreshTab();
+    tabs.value = [fresh];
+    activeTabId.value = fresh.id;
+    await applySnapshotToActiveState(fresh, fresh.history[0]);
+  } else {
+    tabs.value = kept;
+    if (!kept.some((t) => t.id === activeTabId.value)) {
+      await activateTab(kept[0].id);
+    }
+  }
+}
+
+async function reloadTab(tabId: string) {
+  tabCtxMenu.value = null;
+  const tab = tabs.value.find((t) => t.id === tabId);
+  if (!tab) return;
+  if (tab.artifact) {
+    const st = await buildArtifactState(tab.artifact.entry, true, tab.artifact.mobile);
+    tab.artifact = st;
+    if (tab.id === activeTabId.value) openArtifact.value = st;
+    showToast('Артефакт обновлён');
+  } else if (tab.mockup) {
+    const st = await buildMockupState(tab.mockup.entry, true);
+    tab.mockup = st;
+    if (tab.id === activeTabId.value) openMockup.value = st;
+    showToast('Макет обновлён');
+  } else {
+    await reloadAll();
+  }
+}
+
+function openTabExternal(tabId: string) {
+  tabCtxMenu.value = null;
+  const tab = tabs.value.find((t) => t.id === tabId);
+  if (!tab) return;
+  if (tab.artifact) api.openExternal(tab.artifact.entry.path);
+  else if (tab.mockup) api.openExternal(tab.mockup.url);
+}
+
+function revealTabInFinder(tabId: string) {
+  tabCtxMenu.value = null;
+  const tab = tabs.value.find((t) => t.id === tabId);
+  if (!tab) return;
+  if (tab.artifact) api.openInFinder(tab.artifact.entry.path);
+  else if (tab.mockup) api.openInFinder(tab.mockup.entry.dirPath);
+}
+
+function openTabContextMenu(tabId: string, e: MouseEvent) {
+  showTabsMenu.value = false;
+  const maxX = Math.max(12, window.innerWidth - 250);
+  const maxY = Math.max(12, window.innerHeight - 310);
+  tabCtxMenu.value = {
+    tabId,
+    x: Math.min(e.clientX, maxX),
+    y: Math.min(e.clientY, maxY),
+  };
+}
+
+function onTabStripWheel(e: WheelEvent) {
+  const el = tabStripRef.value;
+  if (!el) return;
+  if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+    el.scrollLeft += e.deltaY;
+  }
+}
 
 // Modals
 const showCmdK = ref(false);
@@ -352,8 +939,16 @@ async function reloadAll() {
 
 watch([view, workTab, coreCat, lifeCat, selectedProjectId, projTab, taskFilter], () => {
   listFilter.value = '';
-  syncDefaultSelection();
+  if (!isRestoringNav) syncDefaultSelection();
 });
+
+watch(
+  [view, workTab, coreCat, lifeCat, selectedProjectId, projTab, selectedTaskId, taskSubTab, selectedDoc, selectedMcp, openArtifact, openMockup],
+  () => {
+    syncActiveTabSnapshot(true);
+  },
+  { flush: 'post' }
+);
 
 const currentProject = computed<ProjectSummary | null>(() => {
   if (!overview.value || !selectedProjectId.value) return null;
@@ -577,28 +1172,42 @@ const cmdResults = computed(() => {
   return pool.filter((i) => i.title.toLowerCase().includes(q) || i.entity.toLowerCase().includes(q)).slice(0, 10);
 });
 
-async function openArtifactInside(a: ArtifactEntry, bustCache = false) {
+async function openArtifactInside(a: ArtifactEntry, bustCache = false, inNewTab = false) {
   try {
-    const baseUrl = await api.ensureMockupsServer();
-    serverBaseUrl.value = baseUrl;
-    const isUnderArtifacts = a.relPath.startsWith('artifacts/');
-    const subPath = isUnderArtifacts ? a.relPath.replace(/^artifacts\//, '') : a.relPath;
-    const prefix = isUnderArtifacts ? 'artifacts' : 'vault-file';
-    const encoded = subPath.split('/').map(encodeURIComponent).join('/');
-    const url = `${baseUrl}/${prefix}/${encoded}${bustCache ? `?t=${Date.now()}` : ''}`;
-    let mdHtml = '';
-    if (!a.isHtml) {
-      const raw = await api.readTextFile(a.path);
-      const parsed = marked.parse(raw) as string;
-      const dirParts = subPath.split('/').slice(0, -1).map(encodeURIComponent);
-      const baseDir = `${baseUrl}/${prefix}/${dirParts.join('/')}`;
-      mdHtml = parsed.replace(/src="(?!https?:|data:|\/)([^"]+)"/g, (_, p: string) => {
-        const clean = p.replace(/^\.\//, '');
-        return `src="${baseDir}/${clean}${bustCache ? `?t=${Date.now()}` : ''}"`;
-      });
+    if (inNewTab) {
+      const existingId = openArtifactTabMap.value.get(a.id);
+      if (existingId) {
+        const existing = tabs.value.find((t) => t.id === existingId);
+        if (existing) {
+          if (bustCache) {
+            existing.artifact = await buildArtifactState(a, true, existing.artifact?.mobile || false);
+            if (existing.id === activeTabId.value) openArtifact.value = existing.artifact;
+          }
+          await activateTab(existing.id);
+          return;
+        }
+      }
+      const snap: NavSnapshot = {
+        ...defaultLauncherSnapshot(),
+        view: 'work',
+        workTab: 'artifacts',
+        artifactId: a.id,
+      };
+      const tab = makeFreshTab(snap);
+      tab.artifact = await buildArtifactState(a, bustCache, false);
+      updateTabMeta(tab);
+      tabs.value.push(tab);
+      await activateTab(tab.id);
+      return;
     }
+
+    const st = await buildArtifactState(a, bustCache, openArtifact.value?.entry.id === a.id ? openArtifact.value.mobile : false);
     openMockup.value = null;
-    openArtifact.value = { entry: a, url, mdHtml, mobile: openArtifact.value?.entry.id === a.id ? openArtifact.value.mobile : false };
+    openArtifact.value = st;
+    if (activeTab.value) {
+      activeTab.value.mockup = null;
+      activeTab.value.artifact = st;
+    }
   } catch (err) {
     showToast(`Не удалось открыть артефакт: ${err}`);
   }
@@ -610,13 +1219,42 @@ async function reloadOpenArtifact() {
   showToast('Артефакт обновлён');
 }
 
-async function openMockupInside(m: MockupEntry, bustCache = false) {
+async function openMockupInside(m: MockupEntry, bustCache = false, inNewTab = false) {
   try {
-    const baseUrl = await api.ensureMockupsServer();
-    serverBaseUrl.value = baseUrl;
-    const url = `${baseUrl}/?project=${encodeURIComponent(m.id)}${bustCache ? `&t=${Date.now()}` : ''}`;
+    if (inNewTab) {
+      const existingId = openMockupTabMap.value.get(m.id);
+      if (existingId) {
+        const existing = tabs.value.find((t) => t.id === existingId);
+        if (existing) {
+          if (bustCache) {
+            existing.mockup = await buildMockupState(m, true);
+            if (existing.id === activeTabId.value) openMockup.value = existing.mockup;
+          }
+          await activateTab(existing.id);
+          return;
+        }
+      }
+      const snap: NavSnapshot = {
+        ...defaultLauncherSnapshot(),
+        view: 'work',
+        workTab: 'mockups',
+        mockupId: m.id,
+      };
+      const tab = makeFreshTab(snap);
+      tab.mockup = await buildMockupState(m, bustCache);
+      updateTabMeta(tab);
+      tabs.value.push(tab);
+      await activateTab(tab.id);
+      return;
+    }
+
+    const st = await buildMockupState(m, bustCache);
     openArtifact.value = null;
-    openMockup.value = { entry: m, url };
+    openMockup.value = st;
+    if (activeTab.value) {
+      activeTab.value.artifact = null;
+      activeTab.value.mockup = st;
+    }
   } catch (err) {
     showToast(`Не удалось запустить движок макетов: ${err}`);
   }
@@ -906,6 +1544,12 @@ function askDeleteArtifact(a: ArtifactEntry) {
     text: `Будет удалён ${a.relPath} с диска.`,
     run: async () => {
       await api.deletePath(a.path, isIndexInFolder);
+      for (const t of [...tabs.value]) {
+        if (t.artifact?.entry.id === a.id) {
+          t.artifact = null;
+          await closeTab(t.id, true);
+        }
+      }
       if (openArtifact.value?.entry.id === a.id) openArtifact.value = null;
       await refresh();
       showToast('Артефакт удалён');
@@ -919,6 +1563,12 @@ function askDeleteMockup(m: MockupEntry) {
     text: `Вся папка макета и его комментарии будут удалены с диска.`,
     run: async () => {
       await api.deletePath(m.dirPath, false);
+      for (const t of [...tabs.value]) {
+        if (t.mockup?.entry.id === m.id) {
+          t.mockup = null;
+          await closeTab(t.id, true);
+        }
+      }
       if (openMockup.value?.entry.id === m.id) openMockup.value = null;
       await refresh();
       showToast('Макет удалён');
@@ -970,6 +1620,10 @@ async function selectVault(path: string) {
   try {
     await api.setVaultPath(path);
     vaultInfo.value = await api.getVaultConfig();
+    const fresh = makeFreshTab();
+    tabs.value = [fresh];
+    activeTabId.value = fresh.id;
+    closedTabs.value = [];
     selectedProjectId.value = '';
     selectedDoc.value = null;
     selectedMcp.value = null;
@@ -1053,12 +1707,84 @@ function formatDate(ms: number) {
 }
 
 function onGlobalKey(e: KeyboardEvent) {
-  if ((e.metaKey || e.ctrlKey) && e.code === 'KeyK') {
+  const mod = e.metaKey || e.ctrlKey;
+  if (mod && e.code === 'KeyK') {
     e.preventDefault();
     showCmdK.value = !showCmdK.value;
     cmdQuery.value = '';
-  } else if (e.key === 'Escape') {
+    return;
+  }
+  if (view.value !== 'onboarding' && mod && !e.altKey) {
+    if (e.code === 'KeyT' && !e.shiftKey) {
+      e.preventDefault();
+      openNewTab();
+      return;
+    }
+    if (e.code === 'KeyT' && e.shiftKey) {
+      e.preventDefault();
+      reopenClosedTab();
+      return;
+    }
+    if (e.code === 'KeyW') {
+      e.preventDefault();
+      if (activeTab.value) closeTab(activeTab.value.id);
+      return;
+    }
+    if (e.code === 'KeyR') {
+      e.preventDefault();
+      if (activeTab.value) reloadTab(activeTab.value.id);
+      return;
+    }
+    if (e.code === 'BracketLeft' && !e.shiftKey) {
+      e.preventDefault();
+      goBack();
+      return;
+    }
+    if (e.code === 'BracketRight' && !e.shiftKey) {
+      e.preventDefault();
+      goForward();
+      return;
+    }
+    if (e.code === 'BracketLeft' && e.shiftKey) {
+      e.preventDefault();
+      const idx = tabs.value.findIndex((t) => t.id === activeTabId.value);
+      if (idx >= 0 && tabs.value.length > 1) {
+        activateTab(tabs.value[(idx - 1 + tabs.value.length) % tabs.value.length].id);
+      }
+      return;
+    }
+    if (e.code === 'BracketRight' && e.shiftKey) {
+      e.preventDefault();
+      const idx = tabs.value.findIndex((t) => t.id === activeTabId.value);
+      if (idx >= 0 && tabs.value.length > 1) {
+        activateTab(tabs.value[(idx + 1) % tabs.value.length].id);
+      }
+      return;
+    }
+    if (/^Digit[1-9]$/.test(e.code) && !e.shiftKey) {
+      const n = Number(e.code.replace('Digit', ''));
+      const target = n === 9 ? tabs.value[tabs.value.length - 1] : tabs.value[n - 1];
+      if (target) {
+        e.preventDefault();
+        activateTab(target.id);
+      }
+      return;
+    }
+  }
+  if (e.altKey && e.key === 'ArrowLeft') {
+    e.preventDefault();
+    goBack();
+    return;
+  }
+  if (e.altKey && e.key === 'ArrowRight') {
+    e.preventDefault();
+    goForward();
+    return;
+  }
+  if (e.key === 'Escape') {
     showCmdK.value = false;
+    showTabsMenu.value = false;
+    tabCtxMenu.value = null;
     showAddProject.value = false;
     showEditProject.value = false;
     showAddNote.value = null;
@@ -1098,6 +1824,81 @@ interface OpenTargetPayload {
   taskId?: string;
 }
 
+function isEmptyNewTab(tab: BrowserTab | undefined): boolean {
+  if (!tab) return false;
+  const cur = tab.history[tab.historyIndex];
+  return Boolean(cur && cur.view === 'launcher' && !tab.artifact && !tab.mockup && tab.history.length === 1);
+}
+
+async function openTargetInTabs(
+  kind: 'mockup' | 'artifact' | 'task' | 'doc',
+  matchFn: (t: BrowserTab) => boolean,
+  snap: NavSnapshot,
+  title: string,
+  buildViewer?: () => Promise<{ artifact?: ArtifactViewerState | null; mockup?: MockupViewerState | null }>
+) {
+  // 1. Reuse existing open tab for the exact same entity (no duplicates!)
+  const existing = tabs.value.find(matchFn);
+  if (existing) {
+    if (buildViewer) {
+      const built = await buildViewer();
+      if (built.artifact !== undefined) existing.artifact = built.artifact;
+      if (built.mockup !== undefined) existing.mockup = built.mockup;
+    }
+    existing.history[existing.historyIndex] = snap;
+    updateTabMeta(existing);
+    if (existing.id === activeTabId.value) {
+      await applySnapshotToActiveState(existing, snap);
+      showToast(`Обновлено «${title}»`);
+    } else if (agentOpenMode.value === 'focus') {
+      await activateTab(existing.id);
+      showToast(`Обновлено «${title}»`);
+    } else {
+      existing.badge = 'updated';
+      showAgentToast('Агент обновил вкладку', title, existing.id);
+    }
+    return;
+  }
+
+  // 2. If active tab is a blank "Новая вкладка", open right inside it
+  const cur = activeTab.value;
+  if (cur && isEmptyNewTab(cur)) {
+    if (buildViewer) {
+      const built = await buildViewer();
+      cur.artifact = built.artifact ?? null;
+      cur.mockup = built.mockup ?? null;
+    }
+    cur.history.push(snap);
+    cur.historyIndex = cur.history.length - 1;
+    updateTabMeta(cur);
+    await applySnapshotToActiveState(cur, snap);
+    showToast(`Открыто «${title}»`);
+    return;
+  }
+
+  // 3. Otherwise open in a brand-new tab so already open tabs are never closed!
+  const newTab = makeFreshTab(snap);
+  if (buildViewer) {
+    const built = await buildViewer();
+    newTab.artifact = built.artifact ?? null;
+    newTab.mockup = built.mockup ?? null;
+  }
+  updateTabMeta(newTab);
+  tabs.value.push(newTab);
+
+  if (agentOpenMode.value === 'focus') {
+    await activateTab(newTab.id);
+    showToast(`Открыто в новой вкладке «${title}»`);
+  } else {
+    newTab.badge = 'new';
+    showAgentToast(
+      kind === 'mockup' ? 'Агент открыл макет в новой вкладке' : 'Агент открыл в новой вкладке',
+      title,
+      newTab.id
+    );
+  }
+}
+
 async function handleOpenTarget(payload: OpenTargetPayload) {
   await refresh(true);
   if (!overview.value) return;
@@ -1109,9 +1910,19 @@ async function handleOpenTarget(payload: OpenTargetPayload) {
         .flatMap((p) => p.tasks.flatMap((t) => t.mockups))
         .find((x) => (payload.id && x.id === payload.id) || (payload.dirPath && x.dirPath === payload.dirPath));
     if (m) {
-      view.value = 'work';
-      await openMockupInside(m, true);
-      showToast(`Открыт макет «${m.name}»`);
+      const snap: NavSnapshot = {
+        ...defaultLauncherSnapshot(),
+        view: 'work',
+        workTab: 'mockups',
+        mockupId: m.id,
+      };
+      await openTargetInTabs(
+        'mockup',
+        (t) => t.mockup?.entry.id === m.id,
+        snap,
+        m.name,
+        async () => ({ artifact: null, mockup: await buildMockupState(m, true) })
+      );
     }
     return;
   }
@@ -1123,84 +1934,103 @@ async function handleOpenTarget(payload: OpenTargetPayload) {
         .flatMap((p) => p.tasks.flatMap((t) => t.artifacts))
         .find((x) => x.path === payload.path);
     if (a) {
-      view.value = 'work';
-      await openArtifactInside(a, true);
-      showToast(`Открыт артефакт «${a.title}»`);
+      const snap: NavSnapshot = {
+        ...defaultLauncherSnapshot(),
+        view: 'work',
+        workTab: 'artifacts',
+        artifactId: a.id,
+      };
+      await openTargetInTabs(
+        'artifact',
+        (t) => t.artifact?.entry.id === a.id,
+        snap,
+        a.title,
+        async () => {
+          const prevTab = tabs.value.find((t) => t.artifact?.entry.id === a.id);
+          return { artifact: await buildArtifactState(a, true, prevTab?.artifact?.mobile || false), mockup: null };
+        }
+      );
     }
     return;
   }
 
   if (payload.kind === 'task' && payload.projectId && payload.taskId) {
-    openArtifact.value = null;
-    openMockup.value = null;
-    view.value = 'work';
-    workTab.value = 'projects';
-    selectedProjectId.value = payload.projectId;
-    projTab.value = 'tasks';
     const proj = overview.value.projects.find((p) => p.id === payload.projectId);
     const task = proj?.tasks.find((t) => t.id === payload.taskId);
     if (task) {
-      taskFilter.value = task.archived ? 'archived' : 'active';
-      selectedTaskId.value = task.id;
-      taskSubTab.value = 'context';
-      showToast(`Открыта задача «${task.title}»`);
+      const snap: NavSnapshot = {
+        ...defaultLauncherSnapshot(),
+        view: 'work',
+        workTab: 'projects',
+        selectedProjectId: payload.projectId,
+        projTab: 'tasks',
+        taskFilter: task.archived ? 'archived' : 'active',
+        selectedTaskId: task.id,
+        taskSubTab: 'context',
+      };
+      await openTargetInTabs(
+        'task',
+        (t) => {
+          const s = t.history[t.historyIndex];
+          return Boolean(s && !t.artifact && !t.mockup && s.selectedProjectId === payload.projectId && s.selectedTaskId === task.id && s.projTab === 'tasks');
+        },
+        snap,
+        `${task.id} ${task.title}`
+      );
     }
     return;
   }
 
   if (payload.kind === 'doc' && payload.path) {
-    openArtifact.value = null;
-    openMockup.value = null;
     const p = payload.path;
+    let snap: NavSnapshot | null = null;
+    let title = 'Документ';
     const mem = overview.value.memory.find((d) => d.path === p);
     if (mem) {
-      view.value = 'work';
-      workTab.value = 'core';
-      coreCat.value = 'memory';
-      selectedDoc.value = mem;
-      return;
-    }
-    const sk = overview.value.skills.find((d) => d.path === p);
-    if (sk) {
-      view.value = 'work';
-      workTab.value = 'core';
-      coreCat.value = 'skills';
-      selectedDoc.value = sk;
-      return;
-    }
-    if (overview.value.agentsMd?.path === p) {
-      view.value = 'work';
-      workTab.value = 'core';
-      coreCat.value = 'rules';
-      selectedDoc.value = overview.value.agentsMd;
-      return;
-    }
-    const pers = overview.value.personal.find((d) => d.path === p);
-    if (pers) {
-      view.value = 'life';
-      lifeCat.value = (pers.category as LifeCat) || 'health';
-      selectedDoc.value = pers;
-      return;
-    }
-    for (const proj of overview.value.projects) {
-      const pm = proj.memory.find((d) => d.path === p);
-      if (pm) {
-        view.value = 'work';
-        workTab.value = 'projects';
-        selectedProjectId.value = proj.id;
-        projTab.value = 'memory';
-        selectedDoc.value = pm;
-        return;
+      snap = { ...defaultLauncherSnapshot(), view: 'work', workTab: 'core', coreCat: 'memory', selectedDocPath: mem.path };
+      title = mem.title;
+    } else {
+      const sk = overview.value.skills.find((d) => d.path === p);
+      if (sk) {
+        snap = { ...defaultLauncherSnapshot(), view: 'work', workTab: 'core', coreCat: 'skills', selectedDocPath: sk.path };
+        title = sk.title;
+      } else if (overview.value.agentsMd?.path === p) {
+        snap = { ...defaultLauncherSnapshot(), view: 'work', workTab: 'core', coreCat: 'rules', selectedDocPath: p };
+        title = 'AGENTS.md';
+      } else {
+        const pers = overview.value.personal.find((d) => d.path === p);
+        if (pers) {
+          snap = { ...defaultLauncherSnapshot(), view: 'life', lifeCat: (pers.category as LifeCat) || 'health', selectedDocPath: pers.path };
+          title = pers.title;
+        } else {
+          for (const proj of overview.value.projects) {
+            const pm = proj.memory.find((d) => d.path === p);
+            if (pm) {
+              snap = { ...defaultLauncherSnapshot(), view: 'work', workTab: 'projects', selectedProjectId: proj.id, projTab: 'memory', selectedDocPath: pm.path };
+              title = pm.title;
+              break;
+            }
+            const ps = proj.skills.find((d) => d.path === p);
+            if (ps) {
+              snap = { ...defaultLauncherSnapshot(), view: 'work', workTab: 'projects', selectedProjectId: proj.id, projTab: 'skills', selectedDocPath: ps.path };
+              title = ps.title;
+              break;
+            }
+          }
+        }
       }
-      const ps = proj.skills.find((d) => d.path === p);
-      if (ps) {
-        view.value = 'work';
-        workTab.value = 'projects';
-        selectedProjectId.value = proj.id;
-        projTab.value = 'skills';
-        selectedDoc.value = ps;
-        return;
-      }
+    }
+    if (snap) {
+      const targetSnap = snap;
+      await openTargetInTabs(
+        'doc',
+        (t) => {
+          const s = t.history[t.historyIndex];
+          return Boolean(s && !t.artifact && !t.mockup && s.selectedDocPath === targetSnap.selectedDocPath);
+        },
+        targetSnap,
+        title
+      );
     }
   }
 }
@@ -1315,8 +2145,90 @@ onUnmounted(() => {
       </button>
     </div>
 
-    <!-- ==================== LAUNCHER ==================== -->
-    <div v-else-if="view === 'launcher'" class="launcher-center">
+    <!-- ==================== BROWSER TAB BAR (shown whenever Vault is active) ==================== -->
+    <div
+      v-if="view !== 'onboarding'"
+      class="tabbar-shell"
+      :class="{ 'is-floating': view === 'launcher' && !activeTabHasViewer }"
+      @click="tabCtxMenu = null"
+    >
+      <nav class="tabbar">
+        <div
+          ref="tabStripRef"
+          class="tabbar-left"
+          @wheel.passive="onTabStripWheel"
+        >
+          <div
+            v-for="t in tabs"
+            :key="t.id"
+            class="tab-item"
+            :class="{
+              active: t.id === activeTabId,
+              pinned: t.pinned,
+              'has-new': t.badge === 'new',
+              'has-updated': t.badge === 'updated',
+            }"
+            :title="t.title"
+            @click="activateTab(t.id)"
+            @auxclick.middle.prevent="closeTab(t.id)"
+            @contextmenu.prevent="openTabContextMenu(t.id, $event)"
+          >
+            <!-- Kind icon -->
+            <svg v-if="t.kind === 'mockup'" class="tab-icon" style="color:var(--green);" viewBox="0 0 24 24">
+              <rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/>
+              <rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>
+            </svg>
+            <svg v-else-if="t.kind === 'artifact'" class="tab-icon" style="color:var(--accent-work);" viewBox="0 0 24 24">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/>
+            </svg>
+            <svg v-else-if="t.kind === 'task'" class="tab-icon" style="color:var(--accent-life);" viewBox="0 0 24 24">
+              <path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/>
+            </svg>
+            <svg v-else-if="t.kind === 'project'" class="tab-icon" style="color:var(--text-2);" viewBox="0 0 24 24">
+              <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>
+            </svg>
+            <svg v-else-if="t.kind === 'life'" class="tab-icon" style="color:var(--accent-life);" viewBox="0 0 24 24">
+              <path d="M12 21s-7-4.5-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 11c0 5.5-7 10-7 10z"/>
+            </svg>
+            <svg v-else-if="t.kind === 'home'" class="tab-icon" style="color:var(--accent-work);" viewBox="0 0 24 24">
+              <circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/>
+            </svg>
+            <svg v-else class="tab-icon" style="color:var(--text-2);" viewBox="0 0 24 24">
+              <path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/>
+            </svg>
+
+            <span v-if="!t.pinned" class="tab-label">{{ t.title }}</span>
+            <span v-if="!t.pinned && t.badge === 'new'" class="tab-tag indigo">Новое</span>
+            <span v-else-if="!t.pinned && t.badge === 'updated'" class="tab-tag green">Обновлено</span>
+            <button
+              v-if="!t.pinned"
+              class="tab-close"
+              title="Закрыть вкладку (⌘W)"
+              @click.stop="closeTab(t.id)"
+            >
+              ×
+            </button>
+          </div>
+
+          <button class="tab-add" title="Новая вкладка (⌘T)" @click="openNewTab()">+</button>
+        </div>
+
+        <div class="tabbar-right">
+          <button
+            class="tab-count-btn"
+            :class="{ active: showTabsMenu }"
+            title="Список всех открытых вкладок и настройки"
+            @click.stop="showTabsMenu = !showTabsMenu; tabCtxMenu = null"
+          >
+            <span>Вкладки {{ tabs.length }}</span>
+            <span>▾</span>
+          </button>
+        </div>
+      </nav>
+    </div>
+
+    <!-- ==================== LAUNCHER (shown on active New Tab) ==================== -->
+    <div v-if="view === 'launcher' && !activeTabHasViewer" class="launcher-center">
       <div class="launcher-time">{{ clockText }}</div>
 
       <button class="launcher-search" @click="showCmdK = true; cmdQuery = ''">
@@ -1356,7 +2268,7 @@ onUnmounted(() => {
 
       <button v-if="overview" class="vault-corner" @click="openVaultSwitcher" :title="overview.agentHome">
         <span>📁 {{ overview.vaultName }}</span>
-        <span class="muted">· Сменить</span>
+        <span class="muted">Сменить</span>
       </button>
 
       <button class="theme-corner" @click="toggleTheme" :title="theme === 'dark' ? 'Включить светлую дневную тему' : 'Включить тёмную сумеречную тему'">
@@ -1364,78 +2276,111 @@ onUnmounted(() => {
       </button>
     </div>
 
-    <!-- ==================== OPEN ARTIFACT VIEWER ==================== -->
-    <div v-else-if="openArtifact" class="app-window">
-      <header class="win-bar">
-        <div class="win-left">
-          <button class="btn-ghost" @click="openArtifact = null">← Артефакты</button>
-          <strong style="font-size:13.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
-            {{ openArtifact.entry.title }}
-          </strong>
-          <span class="pill pill-work">{{ openArtifact.entry.project }}</span>
-        </div>
-        <div class="doc-actions">
-          <div v-if="openArtifact.entry.isHtml" class="mode-switch">
-            <button class="mode-pill" :class="{ 'work-active': !openArtifact.mobile }" @click="openArtifact.mobile = false">Desktop</button>
-            <button class="mode-pill" :class="{ 'work-active': openArtifact.mobile }" @click="openArtifact.mobile = true">Mobile</button>
+    <!-- ==================== PERSISTENT APP WINDOW (LIVE IFRAME TABS + WORK / LIFE) ==================== -->
+    <div v-if="view !== 'onboarding'" v-show="view !== 'launcher' || activeTabHasViewer" class="app-window app-window-tabbed">
+      <!-- Live Artifact & Mockup Viewers kept alive in DOM via v-show -->
+      <template v-for="vt in liveViewerTabs" :key="vt.id">
+        <div v-if="vt.artifact" v-show="vt.id === activeTabId" class="viewer-shell">
+          <header class="win-bar">
+            <div class="win-left">
+              <div class="nav-hist">
+                <button class="nav-btn" :disabled="!canGoBack" title="Назад в этой вкладке (⌘[)" @click="goBack">
+                  <svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>
+                </button>
+                <button class="nav-btn" :disabled="!canGoForward" title="Вперёд (⌘])" @click="goForward">
+                  <svg viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg>
+                </button>
+                <button class="nav-btn" title="Обновить артефакт (⌘R)" @click="reloadTab(vt.id)">
+                  <svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+                </button>
+              </div>
+              <div class="crumbs">
+                <button class="crumb-btn" title="Выйти в список артефактов" @click="exitViewerToSection('artifacts')">Артефакты</button>
+                <span class="crumb-sep">/</span>
+                <button class="crumb-btn" @click="exitViewerToSection('artifacts', vt.artifact.entry.project)">{{ vt.artifact.entry.project }}</button>
+                <span class="crumb-sep">/</span>
+                <span class="crumb-cur">{{ vt.artifact.entry.title }}</span>
+              </div>
+            </div>
+            <div class="doc-actions">
+              <div v-if="vt.artifact.entry.isHtml" class="mode-switch">
+                <button class="mode-pill" :class="{ 'work-active': !vt.artifact.mobile }" @click="vt.artifact.mobile = false">Desktop</button>
+                <button class="mode-pill" :class="{ 'work-active': vt.artifact.mobile }" @click="vt.artifact.mobile = true">Mobile</button>
+              </div>
+              <span v-else class="pill">Markdown</span>
+              <button class="icon-act" title="Открыть в браузере" @click="api.openExternal(vt.artifact.entry.path)">
+                <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>
+              </button>
+              <button class="icon-act" title="Открыть папку с файлом" @click="api.openInFinder(vt.artifact.entry.path)">
+                <svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+              </button>
+              <button class="icon-act" style="color:#fda4af;" title="Удалить артефакт" @click="askDeleteArtifact(vt.artifact.entry)">
+                <svg viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>
+              </button>
+            </div>
+          </header>
+          <div v-if="vt.artifact.entry.isHtml" style="flex:1; padding:16px; background:rgba(0,0,0,0.3); display:flex; justify-content:center; min-height:0;">
+            <iframe
+              :src="vt.artifact.url"
+              :style="{ width: vt.artifact.mobile ? '390px' : '100%', height: '100%', border: '0', borderRadius: '10px', background: '#fff' }"
+            />
           </div>
-          <span v-else class="pill">Markdown</span>
-          <button class="icon-act" title="Обновить артефакт" @click="reloadOpenArtifact">
-            <svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
-          </button>
-          <button class="icon-act" title="Открыть в браузере" @click="api.openExternal(openArtifact.entry.path)">
-            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>
-          </button>
-          <button class="icon-act" title="Открыть папку с файлом" @click="api.openInFinder(openArtifact.entry.path)">
-            <svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
-          </button>
-          <button class="icon-act" style="color:#fda4af;" title="Удалить артефакт" @click="askDeleteArtifact(openArtifact.entry)">
-            <svg viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>
-          </button>
+          <div v-else class="col-detail" style="max-width:960px; width:100%; margin:0 auto;">
+            <div class="md-body" v-html="vt.artifact.mdHtml" />
+          </div>
         </div>
-      </header>
-      <div v-if="openArtifact.entry.isHtml" style="flex:1; padding:16px; background:rgba(0,0,0,0.3); display:flex; justify-content:center; min-height:0;">
-        <iframe
-          :src="openArtifact.url"
-          :style="{ width: openArtifact.mobile ? '390px' : '100%', height: '100%', border: '0', borderRadius: '10px', background: '#fff' }"
-        />
-      </div>
-      <div v-else class="col-detail" style="max-width:960px; width:100%; margin:0 auto;">
-        <div class="md-body" v-html="openArtifact.mdHtml" />
-      </div>
-    </div>
 
-    <!-- ==================== OPEN MOCKUP CANVAS VIEWER ==================== -->
-    <div v-else-if="openMockup" class="app-window">
-      <header class="win-bar">
-        <div class="win-left">
-          <button class="btn-ghost" @click="openMockup = null">← Назад</button>
-          <strong style="font-size:13.5px;">{{ openMockup.entry.name }}</strong>
-          <span class="pill pill-work">{{ openMockup.entry.project }}</span>
+        <div v-else-if="vt.mockup" v-show="vt.id === activeTabId" class="viewer-shell">
+          <header class="win-bar">
+            <div class="win-left">
+              <div class="nav-hist">
+                <button class="nav-btn" :disabled="!canGoBack" title="Назад в этой вкладке (⌘[)" @click="goBack">
+                  <svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>
+                </button>
+                <button class="nav-btn" :disabled="!canGoForward" title="Вперёд (⌘])" @click="goForward">
+                  <svg viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg>
+                </button>
+                <button class="nav-btn" title="Обновить макет (⌘R)" @click="reloadTab(vt.id)">
+                  <svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+                </button>
+              </div>
+              <div class="crumbs">
+                <button class="crumb-btn" title="Выйти в список макетов" @click="exitViewerToSection('mockups')">Макеты</button>
+                <span class="crumb-sep">/</span>
+                <button class="crumb-btn" @click="exitViewerToSection('mockups', vt.mockup.entry.project)">{{ vt.mockup.entry.project }}</button>
+                <span class="crumb-sep">/</span>
+                <span class="crumb-cur">{{ vt.mockup.entry.name }}</span>
+              </div>
+            </div>
+            <div class="doc-actions">
+              <button class="icon-act" title="Открыть в браузере" @click="api.openExternal(vt.mockup.url)">
+                <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>
+              </button>
+              <button class="icon-act" title="Открыть папку макета" @click="api.openInFinder(vt.mockup.entry.dirPath)">
+                <svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+              </button>
+              <button class="icon-act" style="color:#fda4af;" title="Удалить макет" @click="askDeleteMockup(vt.mockup.entry)">
+                <svg viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>
+              </button>
+            </div>
+          </header>
+          <iframe :src="vt.mockup.url" style="flex:1; width:100%; border:0; min-height:0;" />
         </div>
-        <div class="doc-actions">
-          <button class="icon-act" title="Обновить макет" @click="reloadOpenMockup">
-            <svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
-          </button>
-          <button class="icon-act" title="Открыть в браузере" @click="api.openExternal(openMockup.url)">
-            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>
-          </button>
-          <button class="icon-act" title="Открыть папку макета" @click="api.openInFinder(openMockup.entry.dirPath)">
-            <svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
-          </button>
-          <button class="icon-act" style="color:#fda4af;" title="Удалить макет" @click="askDeleteMockup(openMockup.entry)">
-            <svg viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>
-          </button>
-        </div>
-      </header>
-      <iframe :src="openMockup.url" style="flex:1; width:100%; border:0; min-height:0;" />
-    </div>
+      </template>
 
-    <!-- ==================== MAIN APP WINDOW (WORK / LIFE) ==================== -->
-    <div v-else class="app-window">
+      <!-- Main Work / Life shell (hidden while active tab shows a live viewer) -->
+      <div v-show="!activeTabHasViewer && view !== 'launcher'" class="viewer-shell">
       <header class="win-bar" data-tauri-drag-region>
         <div class="win-left">
-          <button class="home-btn" title="Лаунчер" @click="view = 'launcher'">⌂</button>
+          <div class="nav-hist">
+            <button class="nav-btn" :disabled="!canGoBack" title="Назад (⌘[)" @click="goBack">
+              <svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>
+            </button>
+            <button class="nav-btn" :disabled="!canGoForward" title="Вперёд (⌘])" @click="goForward">
+              <svg viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg>
+            </button>
+          </div>
+          <button class="home-btn" title="Главная" @click="view = 'launcher'">⌂</button>
           <div class="mode-switch">
             <button class="mode-pill" :class="{ 'work-active': view === 'work' }" @click="view = 'work'">Работа</button>
             <button class="mode-pill" :class="{ 'life-active': view === 'life' }" @click="view = 'life'; lifeCat = null">Жизнь</button>
@@ -1990,8 +2935,22 @@ onUnmounted(() => {
             <div v-if="currentTask.artifacts.length > 0" class="table-box">
               <table class="data-table">
                 <tbody>
-                  <tr v-for="a in currentTask.artifacts" :key="a.id" class="clickable" @click="openArtifactInside(a)">
-                    <td><strong style="color:var(--text);">{{ a.title }}</strong></td>
+                  <tr
+                    v-for="a in currentTask.artifacts"
+                    :key="a.id"
+                    class="clickable"
+                    @click="openArtifactInside(a, false, $event.metaKey || $event.ctrlKey)"
+                    @auxclick.middle.prevent="openArtifactInside(a, false, true)"
+                  >
+                    <td>
+                      <strong style="color:var(--text);">{{ a.title }}</strong>
+                      <span
+                        v-if="openArtifactTabMap.has(a.id)"
+                        class="pill pill-green"
+                        style="margin-left:8px; cursor:pointer;"
+                        @click.stop="activateTab(openArtifactTabMap.get(a.id)!)"
+                      >Открыто</span>
+                    </td>
                     <td class="mono muted" style="text-align:right;">{{ formatDate(a.modifiedMs) }}</td>
                     <td style="text-align:right; width:124px;" @click.stop>
                       <div class="doc-actions">
@@ -2021,8 +2980,22 @@ onUnmounted(() => {
             <div v-if="currentTask.mockups.length > 0" class="table-box">
               <table class="data-table">
                 <tbody>
-                  <tr v-for="m in currentTask.mockups" :key="m.id" class="clickable" @click="openMockupInside(m)">
-                    <td><strong style="color:var(--text);">{{ m.name }}</strong></td>
+                  <tr
+                    v-for="m in currentTask.mockups"
+                    :key="m.id"
+                    class="clickable"
+                    @click="openMockupInside(m, false, $event.metaKey || $event.ctrlKey)"
+                    @auxclick.middle.prevent="openMockupInside(m, false, true)"
+                  >
+                    <td>
+                      <strong style="color:var(--text);">{{ m.name }}</strong>
+                      <span
+                        v-if="openMockupTabMap.has(m.id)"
+                        class="pill pill-green"
+                        style="margin-left:8px; cursor:pointer;"
+                        @click.stop="activateTab(openMockupTabMap.get(m.id)!)"
+                      >Открыто</span>
+                    </td>
                     <td class="mono">{{ m.pagesCount }} холст · {{ m.framesCount }} экр</td>
                     <td><span class="pill" :class="m.openComments > 0 ? 'pill-coral' : 'pill-green'">{{ m.openComments > 0 ? `${m.openComments} комм.` : 'Все решены' }}</span></td>
                     <td style="text-align:right; width:124px;" @click.stop>
@@ -2119,8 +3092,22 @@ onUnmounted(() => {
         <div v-if="currentProject.artifacts.length > 0" class="table-box">
           <table class="data-table">
             <tbody>
-              <tr v-for="a in currentProject.artifacts" :key="a.id" class="clickable" @click="openArtifactInside(a)">
-                <td><strong style="color:var(--text);">{{ a.title }}</strong></td>
+              <tr
+                v-for="a in currentProject.artifacts"
+                :key="a.id"
+                class="clickable"
+                @click="openArtifactInside(a, false, $event.metaKey || $event.ctrlKey)"
+                @auxclick.middle.prevent="openArtifactInside(a, false, true)"
+              >
+                <td>
+                  <strong style="color:var(--text);">{{ a.title }}</strong>
+                  <span
+                    v-if="openArtifactTabMap.has(a.id)"
+                    class="pill pill-green"
+                    style="margin-left:8px; cursor:pointer;"
+                    @click.stop="activateTab(openArtifactTabMap.get(a.id)!)"
+                  >Открыто</span>
+                </td>
                 <td class="mono muted" style="text-align:right;">{{ formatDate(a.modifiedMs) }}</td>
                 <td style="text-align:right; width:124px;" @click.stop>
                   <div class="doc-actions">
@@ -2154,8 +3141,22 @@ onUnmounted(() => {
         <div v-if="currentProject.mockups.length > 0" class="table-box">
           <table class="data-table">
             <tbody>
-              <tr v-for="m in currentProject.mockups" :key="m.id" class="clickable" @click="openMockupInside(m)">
-                <td><strong style="color:var(--text);">{{ m.name }}</strong></td>
+              <tr
+                v-for="m in currentProject.mockups"
+                :key="m.id"
+                class="clickable"
+                @click="openMockupInside(m, false, $event.metaKey || $event.ctrlKey)"
+                @auxclick.middle.prevent="openMockupInside(m, false, true)"
+              >
+                <td>
+                  <strong style="color:var(--text);">{{ m.name }}</strong>
+                  <span
+                    v-if="openMockupTabMap.has(m.id)"
+                    class="pill pill-green"
+                    style="margin-left:8px; cursor:pointer;"
+                    @click.stop="activateTab(openMockupTabMap.get(m.id)!)"
+                  >Открыто</span>
+                </td>
                 <td class="mono">{{ m.pagesCount }} холст · {{ m.framesCount }} экр</td>
                 <td><span class="pill" :class="m.openComments > 0 ? 'pill-coral' : 'pill-green'">{{ m.openComments > 0 ? `${m.openComments} комм.` : 'Все решены' }}</span></td>
                 <td style="text-align:right; width:124px;" @click.stop>
@@ -2205,8 +3206,22 @@ onUnmounted(() => {
               </tr>
             </thead>
             <tbody>
-              <tr v-for="a in filteredArtifacts" :key="a.id" class="clickable" @click="openArtifactInside(a)">
-                <td><strong style="color:var(--text);">{{ a.title }}</strong></td>
+              <tr
+                v-for="a in filteredArtifacts"
+                :key="a.id"
+                class="clickable"
+                @click="openArtifactInside(a, false, $event.metaKey || $event.ctrlKey)"
+                @auxclick.middle.prevent="openArtifactInside(a, false, true)"
+              >
+                <td>
+                  <strong style="color:var(--text);">{{ a.title }}</strong>
+                  <span
+                    v-if="openArtifactTabMap.has(a.id)"
+                    class="pill pill-green"
+                    style="margin-left:8px; cursor:pointer;"
+                    @click.stop="activateTab(openArtifactTabMap.get(a.id)!)"
+                  >Открыто</span>
+                </td>
                 <td><span class="pill pill-work">{{ a.project }}</span></td>
                 <td class="mono muted" style="text-align:right;">{{ formatDate(a.modifiedMs) }}</td>
                 <td style="text-align:right;" @click.stop>
@@ -2256,8 +3271,22 @@ onUnmounted(() => {
               </tr>
             </thead>
             <tbody>
-              <tr v-for="m in filteredMockups" :key="m.id" class="clickable" @click="openMockupInside(m)">
-                <td><strong style="color:var(--text);">{{ m.name }}</strong></td>
+              <tr
+                v-for="m in filteredMockups"
+                :key="m.id"
+                class="clickable"
+                @click="openMockupInside(m, false, $event.metaKey || $event.ctrlKey)"
+                @auxclick.middle.prevent="openMockupInside(m, false, true)"
+              >
+                <td>
+                  <strong style="color:var(--text);">{{ m.name }}</strong>
+                  <span
+                    v-if="openMockupTabMap.has(m.id)"
+                    class="pill pill-green"
+                    style="margin-left:8px; cursor:pointer;"
+                    @click.stop="activateTab(openMockupTabMap.get(m.id)!)"
+                  >Открыто</span>
+                </td>
                 <td><span class="pill pill-work">{{ m.project }}</span></td>
                 <td class="mono">{{ m.pagesCount }} холст · {{ m.framesCount }} экр</td>
                 <td><span class="pill" :class="m.openComments > 0 ? 'pill-coral' : 'pill-green'">{{ m.openComments > 0 ? `${m.openComments} открытых` : 'Все решены' }}</span></td>
@@ -2374,6 +3403,102 @@ onUnmounted(() => {
 
         <DocViewer :doc="selectedDoc" @saved="refresh(true)" @delete="askDeleteDoc" @toast="showToast" />
       </div>
+      </div>
+    </div>
+
+    <!-- ==================== TABS DROPDOWN & CONTEXT MENU ==================== -->
+    <div v-if="showTabsMenu" class="pop-backdrop" @click="showTabsMenu = false">
+      <div class="tabs-dropdown" @click.stop>
+        <div class="tabs-dd-head">
+          <span>Открытые вкладки ({{ tabs.length }})</span>
+          <button class="tabs-dd-clear" @click="closeAllUnpinnedTabs">Закрыть все</button>
+        </div>
+        <div class="tabs-dd-list">
+          <div
+            v-for="(t, i) in tabs"
+            :key="t.id"
+            class="tabs-dd-row"
+            :class="{ active: t.id === activeTabId }"
+            @click="activateTab(t.id)"
+          >
+            <span class="tabs-dd-title">{{ t.title }}</span>
+            <div class="tabs-dd-right">
+              <span v-if="t.pinned" class="pill pill-work" style="font-size:10px; padding:1px 6px;">Закреплена</span>
+              <span v-else-if="i < 9" class="kbd" style="font-size:10px;">⌘{{ i + 1 }}</span>
+              <button
+                v-if="!t.pinned"
+                class="tab-close"
+                title="Закрыть"
+                @click.stop="closeTab(t.id)"
+              >
+                ×
+              </button>
+            </div>
+          </div>
+        </div>
+        <div class="tabs-dd-mode">
+          <div class="tabs-dd-mode-lbl">Когда агент открывает новую страницу</div>
+          <div class="tabs-dd-mode-pair">
+            <button
+              class="tabs-dd-opt"
+              :class="{ selected: agentOpenMode === 'background' }"
+              @click="setAgentOpenMode('background')"
+            >
+              В фоне рядом
+            </button>
+            <button
+              class="tabs-dd-opt"
+              :class="{ selected: agentOpenMode === 'focus' }"
+              @click="setAgentOpenMode('focus')"
+            >
+              Сразу переходить
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="tabCtxMenu" class="pop-backdrop" @click="tabCtxMenu = null" @contextmenu.prevent="tabCtxMenu = null">
+      <div
+        class="tab-ctx-menu"
+        :style="{ left: `${tabCtxMenu.x}px`, top: `${tabCtxMenu.y}px` }"
+        @click.stop
+      >
+        <button class="ctx-row" @click="reloadTab(tabCtxMenu.tabId)">
+          <span>Обновить вкладку</span>
+          <span class="ctx-kbd">⌘R</span>
+        </button>
+        <button class="ctx-row" @click="togglePinTab(tabCtxMenu.tabId)">
+          <span>{{ tabs.find((x) => x.id === tabCtxMenu?.tabId)?.pinned ? 'Открепить вкладку' : 'Закрепить вкладку' }}</span>
+        </button>
+        <button class="ctx-row" @click="duplicateTab(tabCtxMenu.tabId)">
+          <span>Дублировать вкладку</span>
+        </button>
+        <template v-if="tabs.find((x) => x.id === tabCtxMenu?.tabId)?.artifact || tabs.find((x) => x.id === tabCtxMenu?.tabId)?.mockup">
+          <div class="ctx-sep" />
+          <button class="ctx-row" @click="openTabExternal(tabCtxMenu.tabId)">
+            <span>Открыть в браузере</span>
+          </button>
+          <button class="ctx-row" @click="revealTabInFinder(tabCtxMenu.tabId)">
+            <span>Показать в Finder</span>
+          </button>
+        </template>
+        <div class="ctx-sep" />
+        <button class="ctx-row" @click="closeTabsToRight(tabCtxMenu.tabId)">
+          <span>Закрыть вкладки справа</span>
+        </button>
+        <button class="ctx-row" @click="closeOtherTabs(tabCtxMenu.tabId)">
+          <span>Закрыть другие вкладки</span>
+        </button>
+        <button
+          v-if="!tabs.find((x) => x.id === tabCtxMenu?.tabId)?.pinned"
+          class="ctx-row danger"
+          @click="closeTab(tabCtxMenu.tabId)"
+        >
+          <span>Закрыть вкладку</span>
+          <span class="ctx-kbd">⌘W</span>
+        </button>
+      </div>
     </div>
 
     <!-- ==================== MODALS ==================== -->
@@ -2385,7 +3510,7 @@ onUnmounted(() => {
             v-for="r in cmdResults"
             :key="r.id"
             class="recent-row"
-            @click="r.open(); showCmdK = false"
+            @click="openArtifact = null; openMockup = null; r.open(); showCmdK = false"
           >
             <span class="recent-title">{{ r.title }}</span>
             <span class="pill" :class="r.tagClass">{{ r.entity }}</span>
@@ -2612,6 +3737,19 @@ onUnmounted(() => {
       :style="{ left: `${dragGhost.x}px`, top: `${dragGhost.y}px` }"
     >
       ⋮⋮ {{ dragGhost.name }}
+    </div>
+
+    <div v-if="agentToast" class="agent-toast">
+      <div class="agent-toast-text">
+        <span class="agent-toast-kicker">{{ agentToast.kicker }}</span>
+        <span class="agent-toast-title">{{ agentToast.title }}</span>
+      </div>
+      <div class="agent-toast-actions">
+        <button class="btn-primary" style="padding:5px 11px; font-size:12px;" @click="activateTab(agentToast.tabId); agentToast = null">
+          Перейти
+        </button>
+        <button class="icon-act" style="width:26px; height:26px;" @click="agentToast = null">×</button>
+      </div>
     </div>
 
     <div v-if="toastMsg" class="toast">{{ toastMsg }}</div>
@@ -2947,5 +4085,485 @@ onUnmounted(() => {
   font-family: var(--mono);
   font-size: 10.5px;
   color: var(--muted);
+}
+
+/* ==================== BROWSER TAB BAR & NAVIGATION ==================== */
+.tabbar-shell {
+  position: relative;
+  z-index: 15;
+  flex-shrink: 0;
+  width: 100%;
+}
+.tabbar-shell.is-floating {
+  margin-bottom: 4px;
+}
+.tabbar {
+  height: 42px;
+  padding: 5px 10px 0 10px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 8px;
+  background: var(--glass);
+  backdrop-filter: blur(22px) saturate(135%);
+  -webkit-backdrop-filter: blur(22px) saturate(135%);
+  border: 1px solid var(--border);
+  border-radius: 16px 16px 0 0;
+  border-bottom: 1px solid var(--border-soft);
+}
+.tabbar-shell.is-floating .tabbar {
+  border-radius: 14px;
+  border-bottom: 1px solid var(--border);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+}
+.app-window-tabbed {
+  border-top: none !important;
+  border-radius: 0 0 18px 18px !important;
+}
+.viewer-shell {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+.tabbar-left {
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+.tabbar-left::-webkit-scrollbar {
+  display: none;
+}
+.tab-item {
+  height: 35px;
+  padding: 0 8px 0 10px;
+  border-radius: 10px 10px 0 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-2);
+  background: var(--glass-panel);
+  border: 1px solid transparent;
+  border-bottom: none;
+  min-width: 112px;
+  max-width: 220px;
+  position: relative;
+  flex-shrink: 0;
+  cursor: pointer;
+  user-select: none;
+  transition: background 0.12s, color 0.12s, border-color 0.12s;
+}
+.tab-item:hover {
+  background: var(--glass-hover);
+  color: var(--text);
+}
+.tab-item.pinned {
+  min-width: 38px;
+  max-width: 38px;
+  padding: 0;
+  justify-content: center;
+  background: var(--accent-work-soft);
+  border-color: rgba(129, 140, 248, 0.22);
+}
+.tab-item.active {
+  background: var(--glass-solid);
+  border-color: var(--border);
+  color: var(--text);
+  font-weight: 600;
+}
+.tab-item.has-new {
+  border-top: 2px solid var(--accent-work);
+  background: var(--accent-work-soft);
+  color: var(--text);
+}
+.tab-item.has-updated {
+  border-top: 2px solid var(--green);
+  background: var(--green-soft);
+  color: var(--text);
+}
+.tab-icon {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.tab-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+  min-width: 0;
+}
+.tab-tag {
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+.tab-tag.indigo {
+  background: rgba(129, 140, 248, 0.26);
+  color: var(--work-kicker);
+}
+.tab-tag.green {
+  background: var(--green-soft);
+  color: var(--green);
+}
+.tab-close {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  display: inline-grid;
+  place-items: center;
+  font-size: 13px;
+  line-height: 1;
+  flex-shrink: 0;
+  cursor: pointer;
+  padding: 0;
+}
+.tab-close:hover {
+  background: var(--glass-active);
+  color: var(--text);
+}
+.tab-add {
+  width: 28px;
+  height: 28px;
+  margin-bottom: 4px;
+  margin-left: 2px;
+  border-radius: 8px;
+  background: var(--glass-panel);
+  border: 1px solid var(--border-soft);
+  color: var(--text-2);
+  display: inline-grid;
+  place-items: center;
+  font-size: 16px;
+  font-family: inherit;
+  line-height: 1;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+.tab-add:hover {
+  background: var(--glass-hover);
+  color: var(--text);
+  border-color: var(--border);
+}
+.tabbar-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 5px;
+  flex-shrink: 0;
+}
+.tab-count-btn {
+  height: 27px;
+  padding: 0 9px;
+  border-radius: 8px;
+  background: var(--glass-panel);
+  border: 1px solid var(--border-soft);
+  color: var(--text-2);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+}
+.tab-count-btn:hover,
+.tab-count-btn.active {
+  background: var(--accent-work-soft);
+  border-color: rgba(129, 140, 248, 0.42);
+  color: var(--text);
+}
+
+/* Back / Forward / Refresh + Breadcrumbs */
+.nav-hist {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.nav-btn {
+  width: 27px;
+  height: 27px;
+  border-radius: 7px;
+  background: var(--glass-panel);
+  border: 1px solid var(--border-soft);
+  color: var(--text);
+  display: inline-grid;
+  place-items: center;
+  cursor: pointer;
+  padding: 0;
+}
+.nav-btn:hover:not(:disabled) {
+  background: var(--glass-hover);
+  border-color: var(--border);
+}
+.nav-btn:disabled {
+  opacity: 0.34;
+  color: var(--muted);
+  cursor: default;
+}
+.nav-btn svg {
+  width: 14px;
+  height: 14px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.crumbs {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12.5px;
+  min-width: 0;
+  padding: 3px 9px;
+  border-radius: 8px;
+  background: var(--glass-panel);
+  border: 1px solid var(--border-soft);
+}
+.crumb-btn {
+  border: 0;
+  background: transparent;
+  color: var(--text-2);
+  font-family: inherit;
+  font-size: 12.5px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.crumb-btn:hover {
+  background: var(--glass-hover);
+  color: var(--text);
+}
+.crumb-sep {
+  color: var(--muted);
+  font-size: 11px;
+}
+.crumb-cur {
+  color: var(--text);
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Tabs Dropdown & Context Menu */
+.pop-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+}
+.tabs-dropdown {
+  position: fixed;
+  top: 82px;
+  right: 22px;
+  width: 330px;
+  max-width: calc(100vw - 32px);
+  background: var(--glass-solid);
+  backdrop-filter: blur(22px);
+  -webkit-backdrop-filter: blur(22px);
+  border: 1px solid var(--border);
+  border-radius: 13px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.48);
+  overflow: hidden;
+}
+.tabs-dd-head {
+  padding: 11px 14px;
+  border-bottom: 1px solid var(--border-soft);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.tabs-dd-clear {
+  border: 0;
+  background: transparent;
+  color: var(--coral);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.tabs-dd-list {
+  max-height: 280px;
+  overflow-y: auto;
+}
+.tabs-dd-row {
+  padding: 9px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+  border-bottom: 1px solid var(--border-soft);
+  cursor: pointer;
+}
+.tabs-dd-row:hover {
+  background: var(--glass-hover);
+}
+.tabs-dd-row.active {
+  background: var(--accent-work-soft);
+  font-weight: 600;
+}
+.tabs-dd-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.tabs-dd-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.tabs-dd-mode {
+  padding: 12px 14px;
+  background: var(--glass-panel);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.tabs-dd-mode-lbl {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+.tabs-dd-mode-pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+.tabs-dd-opt {
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--border-soft);
+  background: transparent;
+  font-family: inherit;
+  font-size: 11.5px;
+  color: var(--muted);
+  font-weight: 500;
+  cursor: pointer;
+}
+.tabs-dd-opt.selected {
+  background: var(--accent-work-soft);
+  border-color: rgba(129, 140, 248, 0.45);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.tab-ctx-menu {
+  position: fixed;
+  width: 236px;
+  padding: 6px;
+  background: var(--glass-solid);
+  backdrop-filter: blur(22px);
+  -webkit-backdrop-filter: blur(22px);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.5);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ctx-row {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  padding: 7px 10px;
+  border-radius: 7px;
+  font-family: inherit;
+  font-size: 12.5px;
+  color: var(--text);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  cursor: pointer;
+  text-align: left;
+}
+.ctx-row:hover {
+  background: var(--glass-hover);
+}
+.ctx-row.danger {
+  color: var(--coral);
+}
+.ctx-sep {
+  height: 1px;
+  background: var(--border-soft);
+  margin: 4px 6px;
+}
+.ctx-kbd {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+}
+
+/* Interactive toast when agent opens/updates a background tab */
+.agent-toast {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  z-index: 55;
+  width: 370px;
+  max-width: calc(100vw - 40px);
+  background: var(--glass-solid);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid rgba(129, 140, 248, 0.45);
+  border-radius: 13px;
+  padding: 11px 13px;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.48);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.agent-toast-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.agent-toast-kicker {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--work-kicker);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.agent-toast-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agent-toast-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }
 </style>
